@@ -1,0 +1,4 @@
+build*/
+*.pcap
+!samples/*.pcap
+.vscode/
