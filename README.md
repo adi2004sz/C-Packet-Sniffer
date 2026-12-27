@@ -1,51 +1,76 @@
-# C Packet Sniffer
+# Packet Sniffer
 
-## Overview
-This is a simple network packet sniffer written in C using `libpcap`. It captures and analyzes Ethernet, IP, TCP, and UDP packets in real-time, displaying relevant information such as MAC addresses, IP addresses, and port numbers. The program also supports writing captured packets to a `.pcap` file for later analysis using tools like Wireshark or `tcpdump`.
+[![CI](https://github.com/adi2004sz/C-Packet-Sniffer/actions/workflows/ci.yml/badge.svg)](https://github.com/adi2004sz/C-Packet-Sniffer/actions/workflows/ci.yml)
 
-## Features
-- Captures packets from a specified network interface
-- Extracts and displays Ethernet, IP, TCP, and UDP headers
-- Filters packets based on protocol
-- Supports real-time packet capture and analysis
-- Supports writing captured packets to a `.pcap` file
+A small terminal tool that shows what is happening on a network and points out things a team should fix: logins sent without encryption, port scans and ARP changes. Written in C++20 on top of `libpcap`.
 
-## Prerequisites
-- A Linux system with a working network interface (Tested on Debian in a Virtual Machine)
-- `libpcap` installed
--  Wireshark and `tcpdump` for packet analysis
+![Dashboard](docs/dashboard.png)
 
-### Install `libpcap`
-#### Debian/Ubuntu:
-```bash
-sudo apt install libpcap-dev
-```
-#### Fedora:
-```bash
-sudo dnf install libpcap-devel
-```
+## Try it
 
-## Setup & Usage
-### Find Your Network Interface
-Before running the program, check your network interface name:
+No root and no network access needed, the repo includes a synthetic capture:
 
 ```bash
-ip link show
-```
-This will list all available network interfaces. Look for an interface name like enp0s3, eth0, or wlp2s0.
-
-By default, it captures packets from enp0s3. If your interface is different, modify the source code:
-```C
-handle = pcap_open_live("your-interface", BUFSIZ, 1, 1000, errbuf);
+sudo apt install g++ cmake libpcap-dev libgtest-dev
+cmake -B build && cmake --build build -j
+./build/sniffer -r samples/demo.pcap
 ```
 
+## Usage
 
-### Compile the program
 ```bash
-make
-```
-### Run the packet sniffer
-```bash
-sudo ./sniffer
+./build/sniffer --list                          # available interfaces
+sudo ./build/sniffer -i eth0                    # live dashboard, q to quit
+sudo ./build/sniffer -i eth0 -f "port 53"       # tcpdump-style filter
+sudo ./build/sniffer -i eth0 -w evidence.pcap   # also save the packets for Wireshark
+sudo ./build/sniffer -i eth0 -t 60 --json       # one-minute report for scripts
 ```
 
+To capture without `sudo`, give the binary only the permission it needs:
+
+```bash
+sudo setcap cap_net_raw,cap_net_admin+ep build/sniffer
+```
+
+The exit code makes it easy to use from cron or CI: `0` clean, `1` error, `2` alerts were raised.
+
+## What it detects
+
+| Alert | Raised when |
+|---|---|
+| `cleartext-login` | A password is sent over FTP, POP3, IMAP or HTTP Basic, or Telnet is used |
+| `port-scan` | One host tries 20 or more ports on another within a minute |
+| `arp-change` | An IP address moves to a different MAC address, as in ARP spoofing |
+
+Passwords are never shown or included in reports. Files saved with `-w` contain the raw packets, so treat them as sensitive.
+
+## Code layout
+
+| File | Role |
+|---|---|
+| `src/packet` | Turns raw bytes into a `Packet`, checking every length (Ethernet, VLAN, ARP, IPv4, IPv6, TCP, UDP, DNS) |
+| `src/stats` | Counts traffic and raises alerts |
+| `src/dashboard`, `src/json` | Turn the stats into text |
+| `src/capture` | Wraps `libpcap` |
+| `src/screen` | Full-screen terminal mode |
+
+## Tests
+
+```bash
+cmake -B build -DSANITIZE=ON && cmake --build build -j && ctest --test-dir build
+```
+
+The parser reads untrusted input, so CI runs the GoogleTest suite with AddressSanitizer and UBSan, then fuzzes the parser with libFuzzer:
+
+```bash
+cmake -B build-fuzz -DFUZZ=ON -DBUILD_TESTING=OFF -DCMAKE_CXX_COMPILER=clang++
+cmake --build build-fuzz -j && ./build-fuzz/fuzz_packet -max_total_time=60
+```
+
+## Limits
+
+- Linux and Ethernet-style interfaces only.
+- TCP streams are not reassembled, so a login split across packets can be missed.
+- An `arp-change` can be harmless, for example when DHCP gives an address to another device.
+
+Only capture traffic on networks where you have permission.
