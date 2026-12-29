@@ -83,10 +83,35 @@ Lines services(const Stats& stats, std::size_t rows, int width) {
     return out;
 }
 
-Lines domains(const Stats& stats, std::size_t rows, int width) {
+Lines counts(const Counts& counts, std::size_t rows, int width) {
     Lines out;
-    for (const auto& [name, count] : topCounts(stats.domains, rows))
+    for (const auto& [name, count] : topCounts(counts, rows))
         out.push_back(std::format("{} {:>6}", fit(name, width - 11), count));
+    return out;
+}
+
+Lines devices(const Stats& stats, std::size_t rows, int width) {
+    const int nameWidth = width - 65;
+    Lines out{paint(kDim, std::format("{:<16}{:<19}{:<9}{}{:<6}{}", "address", "MAC", "type", fit("name", nameWidth), "VLAN", "last seen"))};
+    for (const auto& [ip, d] : top(stats.devices, rows, [](const Device& d) { return d.lastSeen; }))
+        out.push_back(std::format("{} {:<19}{:<9}{}{:<6}{}", fit(ip, 15), d.mac, d.hasVirtualMac() ? "virtual" : "real",
+                                  fit(d.name, nameWidth), d.vlan, clock(d.lastSeen)));
+    return out;
+}
+
+Lines webServers(const Stats& stats, std::size_t rows, int width) {
+    const int nameWidth = width - 31;
+    Lines out{paint(kDim, fit("address", nameWidth) + std::format("{:>9}{:>9}{:>9}", "answers", "4xx", "5xx"))};
+    for (const auto& [ip, server] : top(stats.webServers, rows, [](const WebServer& w) { return std::pair(w.errors(), w.responses); }))
+        out.push_back(std::format("{}{:>9}{:>9}{}", fit(ip, nameWidth), server.responses, server.clientErrors,
+                                  paint(server.serverErrors ? kRed : kReset, std::format("{:>9}", server.serverErrors))));
+    return out;
+}
+
+Lines vlans(const Stats& stats, std::size_t rows, int width) {
+    Lines out;
+    for (const auto& [id, bytes] : topCounts(stats.vlans, rows))
+        out.push_back(std::format("VLAN {:<6} {} {:>8}", id, bar(bytes, stats.bytes, width - 25), human(bytes)));
     return out;
 }
 
@@ -119,45 +144,102 @@ Lines alerts(const Stats& stats, std::size_t rows) {
     return out;
 }
 
-}  // namespace
+// Stacks boxes by importance and skips those that do not fit the terminal.
+class Layout {
+public:
+    explicit Layout(const View& view) : width(std::clamp(view.width, 40, 140)), sideBySide(width >= 80), height_(view.height) {}
 
-std::string dashboard(const Stats& stats, const View& view) {
-    const int width = std::clamp(view.width, 40, 140);
-    const bool sideBySide = width >= 80;
-    const std::size_t rows = std::clamp(sideBySide ? (view.height - 12) / 3 : (view.height - 14) / 4, 3, 12);
+    void add(const Lines& more) {
+        if (int(lines_.size() + more.size()) < height_) lines_.insert(lines_.end(), more.begin(), more.end());
+    }
+    void addPair(Lines left, const Lines& right) {
+        if (sideBySide)
+            for (std::size_t i = 0; i < left.size(); ++i) left[i] += right[i];
+        add(left);
+        if (!sideBySide) add(right);
+    }
+    int leftWidth() const { return sideBySide ? width / 2 : width; }
+    int rightWidth() const { return sideBySide ? width - width / 2 : width; }
+    std::size_t rowsLeft(int borders) const { return std::max(1, height_ - 1 - int(lines_.size()) - borders); }
+
+    std::string text() const {
+        std::string out;
+        for (const auto& line : lines_) out += line + "\n";
+        return out;
+    }
+
+    const int width;
+    const bool sideBySide;
+
+private:
+    int height_;
+    Lines lines_;
+};
+
+std::string header(const Stats& stats, const View& view) {
+    const auto warning = [](std::uint64_t count, const char* name) {
+        return count ? paint(kYellow, std::format("{} {}  ", count, name)) : "";
+    };
+    const auto seconds = stats.duration();
+    const auto alertCount = stats.detector.alerts.size();
+    return std::format("{}  {}  {:02}:{:02}:{:02}  {} packets  {}  {}{}{}", paint(kBold, "SNIFFER"),
+                       paint(alertCount ? kRed : kGreen, std::format("{} alerts", alertCount)), seconds / 3600, seconds / 60 % 60,
+                       seconds % 60, stats.packets, human(stats.bytes), warning(view.dropped, "dropped"),
+                       warning(stats.malformed, "malformed"), paint(kCyan, view.source));
+}
+
+std::string alertTitle(const Stats& stats, std::size_t rows) {
+    const auto total = stats.detector.alerts.size();
+    return total > rows ? std::format("Alerts: {} of {}", rows, total) : "Alerts";
+}
+
+void overviewPage(Layout& page, const Stats& stats, const View& view) {
+    const std::size_t rows = std::clamp(page.sideBySide ? (view.height - 12) / 3 : (view.height - 14) / 4, 3, 12);
     const std::size_t alertRows = std::max<std::size_t>(rows, 4);
     const auto seconds = stats.duration();
     const auto& history = stats.bytesPerSecond;
     const auto lastSecond = history.size() > 1 ? history[history.size() - 2] : 0;
+    const auto title = std::format("Traffic: {}/s (average {}/s), {}% Internet", human(lastSecond),
+                                   human(seconds ? double(stats.bytes) / seconds : 0),
+                                   stats.bytes ? stats.internetBytes * 100 / stats.bytes : 0);
 
-    const auto warning = [](std::uint64_t count, const char* name) {
-        return count ? paint(kYellow, std::format("{} {}  ", count, name)) : "";
-    };
-    const auto header = std::format(
-        "{}  {}  {:02}:{:02}:{:02}  {} packets  {}  {}{}{}", paint(kBold, "SNIFFER"),
-        paint(stats.detector.alerts.empty() ? kGreen : kRed, std::format("{} alerts", stats.detector.alerts.size())), seconds / 3600,
-        seconds / 60 % 60, seconds % 60, stats.packets, human(stats.bytes), warning(view.dropped, "dropped"),
-        warning(stats.malformed, "malformed"), paint(kCyan, view.source));
+    page.add(box(alertTitle(stats, alertRows), alerts(stats, alertRows), alertRows, page.width));
+    page.add(box(title, {sparkline(history, page.width - 4)}, 1, page.width));
+    page.addPair(box("Services", services(stats, rows, page.leftWidth()), rows, page.leftWidth()),
+                 box("DNS lookups", counts(stats.domains, rows, page.rightWidth()), rows, page.rightWidth()));
+    page.add(box("Top hosts", hosts(stats, rows, page.width), rows + 1, page.width));
+}
 
-    // Boxes are added by importance and skipped when the terminal is too short for them.
-    Lines lines{fit(header, width)};
-    const auto append = [&](const Lines& more) {
-        if (int(lines.size() + more.size()) < view.height) lines.insert(lines.end(), more.begin(), more.end());
-    };
+void alertsPage(Layout& page, const Stats& stats) {
+    const auto rows = std::clamp<std::size_t>(stats.detector.alerts.size(), 1, page.rowsLeft(2));
+    page.add(box(alertTitle(stats, rows), alerts(stats, rows), rows, page.width));
+}
 
-    append(box("Alerts", alerts(stats, alertRows), alertRows, width));
-    append(box(std::format("Traffic: {}/s (average {}/s)", human(lastSecond), human(seconds ? double(stats.bytes) / seconds : 0)),
-               {sparkline(history, width - 4)}, 1, width));
-    const int left = sideBySide ? width / 2 : width, right = sideBySide ? width - left : width;
-    auto servicesBox = box("Services", services(stats, rows, left), rows, left);
-    const auto domainsBox = box("DNS lookups", domains(stats, rows, right), rows, right);
-    if (sideBySide)
-        for (std::size_t i = 0; i < servicesBox.size(); ++i) servicesBox[i] += domainsBox[i];
-    append(servicesBox);
-    if (!sideBySide) append(domainsBox);
-    append(box("Top hosts", hosts(stats, rows, width), rows + 1, width));
+void devicesPage(Layout& page, const Stats& stats) {
+    const std::size_t vlanRows = std::min<std::size_t>(stats.vlans.size(), 5);
+    const bool roomForBoth = page.rowsLeft(0) > vlanRows + 10;
+    if (vlanRows && roomForBoth) page.add(box("Traffic per VLAN", vlans(stats, vlanRows, page.width), vlanRows, page.width));
+    const auto rows = std::clamp<std::size_t>(stats.devices.size(), 1, page.rowsLeft(3));
+    page.add(box(std::format("Devices: {}", stats.devices.size()), devices(stats, rows, page.width), rows + 1, page.width));
+}
 
-    std::string out;
-    for (const auto& line : lines) out += line + "\n";
-    return view.color ? out : std::regex_replace(out, std::regex("\033\\[[0-9;]*m"), "");
+void webPage(Layout& page, const Stats& stats) {
+    const auto room = page.sideBySide ? page.rowsLeft(3) : std::max<std::size_t>(1, page.rowsLeft(6) / 2);
+    const auto rows = std::clamp<std::size_t>(std::max(stats.sites.size(), stats.webServers.size()), 1, room);
+    page.addPair(box("Sites visited", counts(stats.sites, rows, page.leftWidth()), rows + 1, page.leftWidth()),
+                 box("Web servers", webServers(stats, rows, page.rightWidth()), rows + 1, page.rightWidth()));
+}
+
+}  // namespace
+
+std::string dashboard(const Stats& stats, const View& view) {
+    Layout page(view);
+    page.add({fit(header(stats, view), page.width)});
+    switch (view.page) {
+        case Page::Overview: overviewPage(page, stats, view); break;
+        case Page::Alerts: alertsPage(page, stats); break;
+        case Page::Devices: devicesPage(page, stats); break;
+        case Page::Web: webPage(page, stats); break;
+    }
+    return view.color ? page.text() : std::regex_replace(page.text(), std::regex("\033\\[[0-9;]*m"), "");
 }

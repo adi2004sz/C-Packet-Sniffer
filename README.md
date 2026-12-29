@@ -2,9 +2,11 @@
 
 [![CI](https://github.com/adi2004sz/C-Packet-Sniffer/actions/workflows/ci.yml/badge.svg)](https://github.com/adi2004sz/C-Packet-Sniffer/actions/workflows/ci.yml)
 
-A small terminal tool that shows what is happening on a network and points out things a team should fix: logins sent without encryption, network scans and ARP changes. Written in C++20 on top of `libpcap`.
+A small terminal tool that shows what is happening on a network and points out things a team should fix: passwords sent without encryption, scans, fake DHCP servers, internal services open to the Internet and more. Written in C++20 on top of `libpcap`.
 
 ![Dashboard](docs/dashboard.png)
+
+![Devices](docs/devices.png)
 
 ## Try it
 
@@ -20,9 +22,10 @@ cmake -B build && cmake --build build -j
 
 ```bash
 ./build/sniffer --list                          # available interfaces
-sudo ./build/sniffer -i eth0                    # live dashboard, q to quit
+sudo ./build/sniffer -i eth0                    # live dashboard, keys 1-4 switch pages, q quits
 sudo ./build/sniffer -i eth0 -f "port 53"       # tcpdump-style filter
 sudo ./build/sniffer -i eth0 -w evidence.pcap   # also save the packets for Wireshark
+./build/sniffer -r office.pcap --page devices    # overview, alerts, devices or web
 sudo ./build/sniffer -i eth0 -t 60 --json       # one-minute report for scripts
 ```
 
@@ -36,12 +39,33 @@ The exit code makes it easy to use from cron or CI: `0` clean, `1` error, `2` al
 
 ## What it detects
 
+**Attacks and suspicious behavior**
+
 | Alert | Raised when |
 |---|---|
-| `cleartext-login` | A password is sent over FTP, POP3, IMAP or HTTP Basic (any port), or Telnet is used |
 | `port-scan` | One host tries 20 or more ports on another within a minute |
 | `host-sweep` | One host tries the same port on 20 or more hosts within a minute (web ports 80 and 443 are skipped) |
+| `password-guessing` | A web server refuses the same client 20 times within a minute |
 | `arp-change` | An IP address moves to a different MAC address, as in ARP spoofing |
+| `second-dhcp-server` | A second server hands out addresses |
+| `dhcp-flood` | 50 or more new devices ask for an address within a minute |
+| `icmp-redirect` | A host tells others to send their traffic through a different router |
+| `vlan-hopping` | A frame carries two VLAN tags |
+| `zone-transfer` | A host asks for a copy of a whole DNS zone |
+| `failed-lookups` | A host looks up 20 names that do not exist within a minute, as malware often does |
+
+**Weak or broken configuration**
+
+| Alert | Raised when |
+|---|---|
+| `cleartext-login` | A password is sent over FTP, SMTP, POP3, IMAP or HTTP Basic (any port), or Telnet is used |
+| `weak-tls` | A server accepts TLS 1.1 or older |
+| `exposed-service` | SSH, RDP, SMB, LDAP or a database on a private address accepts a connection from the Internet |
+| `no-dhcp-lease` | A device chose a 169.254.x.x address because it got none from DHCP |
+| `server-errors` | A web server answers with 20 server errors within a minute |
+| `wrong-clock` | A time server is not synchronized or is more than 10 seconds off |
+| `two-masters` | Two routers act as VRRP master at the same time |
+| `failover` | A shared VRRP address moved to the backup router |
 
 Passwords are never shown or included in reports. Files saved with `-w` contain the raw packets, so treat them as sensitive.
 
@@ -49,11 +73,16 @@ Passwords are never shown or included in reports. Files saved with `-w` contain 
 
 | File | Role |
 |---|---|
-| `src/packet` | Turns raw bytes into a `Packet`, checking every length (Ethernet, VLAN, ARP, IPv4, IPv6, TCP, UDP, DNS) |
-| `src/stats` | Counts traffic and raises alerts |
-| `src/dashboard`, `src/json` | Turn the stats into text |
 | `src/capture` | Wraps `libpcap` |
+| `src/bytes` | Safe reading of raw bytes, address helpers |
+| `src/packet` | Ethernet, VLAN, ARP, IP, TCP and UDP headers |
+| `src/protocols` | DHCP, DNS, HTTP, TLS, NTP, VRRP and ICMP messages |
+| `src/detector`, `src/login`, `src/burst` | Raise the alerts |
+| `src/stats` | Counts traffic and lists devices |
+| `src/dashboard`, `src/json` | Turn the stats into text |
 | `src/screen` | Full-screen terminal mode |
+
+To support a new protocol, add a struct and a parser in `src/protocols` and an `on()` method in `src/detector`.
 
 ## Tests
 
@@ -71,7 +100,9 @@ cmake --build build-fuzz -j && ./build-fuzz/fuzz_packet -max_total_time=60
 ## Limits
 
 - Linux and Ethernet-style interfaces only.
-- TCP streams are not reassembled, so a login split across packets can be missed.
-- An `arp-change` can be harmless, for example when DHCP gives an address to another device.
+- TCP streams are not reassembled, so a login or site name split across packets can be missed.
+- On a switched network you only see your own traffic, unless the switch mirrors a port to you.
+- Some alerts can be harmless: `arp-change` when DHCP gives an address to another device, `second-dhcp-server` with a redundant pair, `zone-transfer` from a secondary DNS server.
+- The first DHCP server seen is assumed to be the real one.
 
 Only capture traffic on networks where you have permission.

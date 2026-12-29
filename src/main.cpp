@@ -23,6 +23,7 @@ constexpr auto kUsage = R"(Usage: sniffer [options]
   -w, --write FILE       also save the packets to a .pcap file
   -f, --filter EXPR      tcpdump-style filter, e.g. "port 53"
   -t, --time SECONDS     stop the live capture after this long
+  -p, --page NAME        page to show: overview, alerts, devices or web
   -j, --json             print a JSON report instead of the dashboard
   -l, --list             list the available interfaces
   -h, --help             show this help
@@ -34,6 +35,7 @@ struct Options {
     std::string interface, input, output, filter;
     int seconds = 0;
     bool json = false;
+    Page page = Page::Overview;
 };
 
 volatile std::sig_atomic_t stopped = 0;
@@ -47,23 +49,33 @@ int parseSeconds(const char* text) {
     return seconds;
 }
 
+Page parsePage(const std::string& name) {
+    if (name == "overview") return Page::Overview;
+    if (name == "alerts") return Page::Alerts;
+    if (name == "devices") return Page::Devices;
+    if (name == "web") return Page::Web;
+    throw std::runtime_error("--page must be overview, alerts, devices or web, got: " + name);
+}
+
 Options parseOptions(int argc, char** argv) {
     constexpr option longOptions[] = {
         {"interface", required_argument, nullptr, 'i'}, {"read", required_argument, nullptr, 'r'},
         {"write", required_argument, nullptr, 'w'},     {"filter", required_argument, nullptr, 'f'},
-        {"time", required_argument, nullptr, 't'},      {"json", no_argument, nullptr, 'j'},
+        {"time", required_argument, nullptr, 't'},      {"page", required_argument, nullptr, 'p'},
+        {"json", no_argument, nullptr, 'j'},
         {"list", no_argument, nullptr, 'l'},            {"help", no_argument, nullptr, 'h'},
         {},
     };
 
     Options options;
-    for (int c; (c = getopt_long(argc, argv, "i:r:w:f:t:jlh", longOptions, nullptr)) != -1;) {
+    for (int c; (c = getopt_long(argc, argv, "i:r:w:f:t:p:jlh", longOptions, nullptr)) != -1;) {
         switch (c) {
             case 'i': options.interface = optarg; break;
             case 'r': options.input = optarg; break;
             case 'w': options.output = optarg; break;
             case 'f': options.filter = optarg; break;
             case 't': options.seconds = parseSeconds(optarg); break;
+            case 'p': options.page = parsePage(optarg); break;
             case 'j': options.json = true; break;
             case 'l': std::cout << listInterfaces(); std::exit(0);
             case 'h': std::cout << kUsage; std::exit(0);
@@ -105,8 +117,10 @@ void runLive(Capture& capture, const Capture::Handler& onPacket, Stats& stats, V
         view.width = size.width;
         view.height = size.height;
         view.dropped = capture.dropped();
-        screen->draw(dashboard(stats, view) + " q quit", size.height);
-        if (screen->key() == 'q') break;
+        screen->draw(dashboard(stats, view) + " 1 overview  2 alerts  3 devices  4 web  q quit", size.height);
+        const char key = screen->key();
+        if (key == 'q') break;
+        if (key >= '1' && key <= '4') view.page = Page(key - '1');
     }
 }
 
@@ -117,7 +131,8 @@ int run(Options options) {
     auto capture = openCapture(options);
     const bool terminal = isatty(STDOUT_FILENO);
     Stats stats;
-    View view{.source = live ? options.interface : options.input, .color = terminal && !std::getenv("NO_COLOR")};
+    View view{.source = live ? options.interface : options.input, .color = terminal && !std::getenv("NO_COLOR"),
+              .page = options.page};
     if (terminal) {
         const auto size = terminalSize();
         view.width = size.width;

@@ -14,25 +14,35 @@ Stats sampleStats() {
     Stats stats;
     stats.add(Packet{.protocol = Protocol::Tcp, .src = "10.0.0.1", .dst = "2001:db8:aaaa:bbbb:cccc:dddd:eeee:ffff", .dstPort = 443}, 1500, 1'700'000'000);
     stats.add(Packet{.protocol = Protocol::Udp, .src = "10.0.0.1", .dst = "10.0.0.53", .dstPort = 53, .message = Dns{std::string(200, 'a')}}, 80, 1'700'000'001);
+    stats.devices["10.0.0.20"] = {.mac = "02:00:00:00:00:07", .name = std::string(80, 'n'), .vlan = "4094", .lastSeen = 1};
+    stats.sites[std::string(200, 's')] = 3;
+    stats.webServers["2001:db8:aaaa:bbbb:cccc:dddd:eeee:ffff"] = {.responses = 9, .clientErrors = 1, .serverErrors = 2};
+    stats.vlans["4094"] = 80;
     return stats;
 }
+
+constexpr Page kPages[] = {Page::Overview, Page::Alerts, Page::Devices, Page::Web};
 
 }  // namespace
 
 TEST(Dashboard, EveryLineHasTheRequestedWidth) {
-    for (int width : {40, 60, 80, 101, 140}) {
-        std::istringstream lines(dashboard(sampleStats(), {.source = std::string(200, 'x'), .width = width, .height = 60}));
-        for (std::string line; std::getline(lines, line);) EXPECT_EQ(columns(line), width) << line;
-    }
+    for (auto page : kPages)
+        for (int width : {40, 60, 80, 101, 140}) {
+            std::istringstream lines(
+                dashboard(sampleStats(), {.source = std::string(200, 'x'), .width = width, .height = 60, .page = page}));
+            for (std::string line; std::getline(lines, line);) EXPECT_EQ(columns(line), width) << line;
+        }
 }
 
-TEST(Dashboard, FitsTheTerminalAndKeepsAlertsVisible) {
-    for (int width : {40, 80, 140})
-        for (int height = 8; height <= 60; ++height) {
-            const auto text = dashboard(sampleStats(), {.source = "eth0", .width = width, .height = height});
-            EXPECT_LT(std::ranges::count(text, '\n'), height);
-            EXPECT_NE(text.find("Alerts"), std::string::npos) << width << "x" << height;
-        }
+TEST(Dashboard, FitsTheTerminalAndKeepsTheMainBoxVisible) {
+    for (auto page : kPages)
+        for (int width : {40, 80, 140})
+            for (int height = 8; height <= 60; ++height) {
+                const auto text = dashboard(sampleStats(), {.source = "eth0", .width = width, .height = height, .page = page});
+                EXPECT_LT(std::ranges::count(text, '\n'), height);
+                const auto* title = page == Page::Web ? "Sites visited" : page == Page::Devices ? "Devices: 1" : "Alerts";
+                EXPECT_NE(text.find(title), std::string::npos) << width << "x" << height;
+            }
 }
 
 TEST(Dashboard, ShowsEverythingOnAStandardTerminal) {
