@@ -10,7 +10,7 @@ A small terminal tool that shows what is happening on a network and points out t
 
 ## Try it
 
-No root and no network access needed, the repo includes a synthetic capture:
+No root and no network access needed. The repo includes a synthetic capture that triggers every alert, the passwords in it are fake. You need Linux, CMake 3.24+ and a compiler with C++20 `std::format` (tested with GCC 13 and Clang 18).
 
 ```bash
 sudo apt install g++ cmake libpcap-dev libgtest-dev
@@ -25,17 +25,33 @@ cmake -B build && cmake --build build -j
 sudo ./build/sniffer -i eth0                    # live dashboard, keys 1-4 switch pages, q quits
 sudo ./build/sniffer -i eth0 -f "port 53"       # tcpdump-style filter
 sudo ./build/sniffer -i eth0 -w evidence.pcap   # also save the packets for Wireshark
-./build/sniffer -r office.pcap --page devices    # overview, alerts, devices or web
+./build/sniffer -r office.pcap --page devices   # overview, alerts, devices or web
 sudo ./build/sniffer -i eth0 -t 60 --json       # one-minute report for scripts
 ```
 
-To capture without `sudo`, give the binary only the permission it needs:
+| Page | Key | Shows |
+|---|---|---|
+| `overview` | 1 | Latest alerts, traffic, services, DNS lookups and top hosts |
+| `alerts` | 2 | All alerts, starting with the newest of each kind |
+| `devices` | 3 | Traffic per VLAN and each device's IP, MAC, name and VLAN. `virtual` marks MACs set by software, as on virtual machines and phones that hide their real address |
+| `web` | 4 | Sites visited, from HTTP and TLS, and errors per web server |
+
+To capture without `sudo`, give the binary only the permission it needs, again after each build:
 
 ```bash
 sudo setcap cap_net_raw,cap_net_admin+ep build/sniffer
 ```
 
-The exit code makes it easy to use from cron or CI: `0` clean, `1` error, `2` alerts were raised.
+### In scripts
+
+The exit code is `0` when clean, `1` on error and `2` when alerts were raised:
+
+```bash
+./build/sniffer -r samples/demo.pcap --json > report.json
+if [ $? -eq 2 ]; then jq -r '.alerts[] | "\(.kind): \(.text)"' report.json; fi
+```
+
+The report also has `services`, `vlans`, `domains`, `sites`, `web_servers`, `devices` and `hosts`.
 
 ## What it detects
 
@@ -47,12 +63,12 @@ The exit code makes it easy to use from cron or CI: `0` clean, `1` error, `2` al
 | `host-sweep` | One host tries the same port on 20 or more hosts within a minute (web ports 80 and 443 are skipped) |
 | `password-guessing` | A web server refuses the same client 20 times within a minute |
 | `arp-change` | An IP address moves to a different MAC address, as in ARP spoofing |
-| `second-dhcp-server` | A second server hands out addresses |
+| `second-dhcp-server` | A second server hands out addresses in the same VLAN |
 | `dhcp-flood` | 50 or more new devices ask for an address within a minute |
 | `icmp-redirect` | A host tells others to send their traffic through a different router |
 | `vlan-hopping` | A frame carries two VLAN tags |
 | `zone-transfer` | A host asks for a copy of a whole DNS zone |
-| `failed-lookups` | A host looks up 20 names that do not exist within a minute, as malware often does |
+| `failed-lookups` | A host looks up 20 names that do not exist within a minute, as malware often does (reverse lookups are skipped) |
 
 **Weak or broken configuration**
 
@@ -60,7 +76,7 @@ The exit code makes it easy to use from cron or CI: `0` clean, `1` error, `2` al
 |---|---|
 | `cleartext-login` | A password is sent over FTP, SMTP, POP3, IMAP or HTTP Basic (any port), or Telnet is used |
 | `weak-tls` | A server accepts TLS 1.1 or older |
-| `exposed-service` | SSH, RDP, SMB, LDAP or a database on a private address accepts a connection from the Internet |
+| `exposed-service` | SSH, Telnet, RDP, VNC, SMB, LDAP or a database on a private address accepts a connection from the Internet |
 | `no-dhcp-lease` | A device chose a 169.254.x.x address because it got none from DHCP |
 | `server-errors` | A web server answers with 20 server errors within a minute |
 | `wrong-clock` | A time server is not synchronized or is more than 10 seconds off |
@@ -87,7 +103,7 @@ To support a new protocol, add a struct and a parser in `src/protocols` and an `
 ## Tests
 
 ```bash
-cmake -B build -DSANITIZE=ON && cmake --build build -j && ctest --test-dir build
+cmake -B build-test -DSANITIZE=ON && cmake --build build-test -j && ctest --test-dir build-test
 ```
 
 The parser reads untrusted input, so CI runs the GoogleTest suite with AddressSanitizer and UBSan, then fuzzes the parser with libFuzzer:
@@ -103,6 +119,8 @@ cmake --build build-fuzz -j && ./build-fuzz/fuzz_packet -max_total_time=60
 - TCP streams are not reassembled, so a login or site name split across packets can be missed.
 - On a switched network you only see your own traffic, unless the switch mirrors a port to you.
 - Some alerts can be harmless: `arp-change` when DHCP gives an address to another device, `second-dhcp-server` with a redundant pair, `zone-transfer` from a secondary DNS server, `host-sweep` from a mail server or a monitoring system.
-- The first DHCP server seen is assumed to be the real one.
+- The first DHCP server seen in each VLAN is assumed to be the real one.
+- Devices are found through ARP and DHCP, so IPv6-only devices are not listed.
+- `exposed-service` covers servers with a private address, not those with a public one.
 
 Only capture traffic on networks where you have permission.
