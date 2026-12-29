@@ -23,10 +23,25 @@ struct Dhcp {
 };
 
 struct Dns {
+    enum Type { kIxfr = 251, kAxfr = 252 };
+    static constexpr int kNoSuchName = 3;
     std::string name;
+    int type = 0;
+    bool response = false;
+    int result = 0;
 };
 
-using Message = std::variant<std::monostate, Arp, IcmpRedirect, Dhcp, Dns>;
+struct Http {
+    std::string host;  // in requests
+    int status = 0;    // in responses
+};
+
+struct Tls {
+    std::string serverName;     // in the client's hello
+    std::uint16_t version = 0;  // chosen in the server's hello
+};
+
+using Message = std::variant<std::monostate, Arp, IcmpRedirect, Dhcp, Dns, Http, Tls>;
 
 Message parseIcmp(Bytes data, bool v6);
 

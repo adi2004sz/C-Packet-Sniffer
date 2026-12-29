@@ -2,6 +2,7 @@
 
 #include <arpa/inet.h>
 
+#include <algorithm>
 #include <cctype>
 #include <format>
 
@@ -9,6 +10,21 @@ std::string printable(Bytes text) {
     std::string out;
     for (auto c : text) out += std::isgraph(c) ? char(std::tolower(c)) : '?';
     return out;
+}
+
+std::string_view asText(Bytes data) { return {reinterpret_cast<const char*>(data.data()), data.size()}; }
+
+std::string lower(std::string_view text) {
+    std::string out(text);
+    for (char& c : out) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+std::string_view takeLine(std::string_view& text) {
+    auto line = text.substr(0, text.find('\n'));
+    text.remove_prefix(std::min(text.size(), line.size() + 1));
+    if (line.ends_with('\r')) line.remove_suffix(1);
+    return line;
 }
 
 std::string macText(Bytes mac) {

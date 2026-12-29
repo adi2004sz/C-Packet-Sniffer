@@ -157,6 +157,16 @@ TEST_F(StatsTest, ListsDevicesWithTheirDhcpNames) {
     EXPECT_FALSE((Device{.mac = "3c:7c:3f:4e:df:89"}).hasVirtualMac());
 }
 
+TEST_F(StatsTest, CountsSitesAndWebErrors) {
+    send(80, "GET / HTTP/1.1\r\nHost: shop.example\r\n\r\n");
+    see(ipv4(IPPROTO_TCP, "10.0.0.1", "10.0.0.2", tcp(5000, 443, kAck, clientHello("shop.example"))));
+    for (const auto* status : {"200", "404", "500", "503"}) send(5001, std::string("HTTP/1.1 ") + status + " x\r\n");
+    EXPECT_EQ(stats.sites["shop.example"], 2);
+    EXPECT_EQ(stats.webServers["10.0.0.1"].responses, 4);
+    EXPECT_EQ(stats.webServers["10.0.0.1"].clientErrors, 1);
+    EXPECT_EQ(stats.webServers["10.0.0.1"].serverErrors, 2);
+}
+
 TEST_F(StatsTest, MemoryStaysBounded) {
     for (std::size_t i = 0; i < kMaxTracked + 500; ++i)
         see(ipv4(IPPROTO_UDP, "10.1." + std::to_string(i / 250) + "." + std::to_string(i % 250), "10.0.0.2", udp(1, 2, {})));

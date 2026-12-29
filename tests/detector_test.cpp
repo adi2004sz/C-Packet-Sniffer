@@ -64,3 +64,42 @@ TEST_F(DetectorTest, FlagsSelfAssignedAddress) {
     see(arpReply(1, "169.254.7.9"));
     EXPECT_EQ(alert(), "169.254.7.9 chose its own address, so it got none from DHCP");
 }
+
+TEST_F(DetectorTest, FlagsZoneTransfer) {
+    see(ipv4(IPPROTO_UDP, "10.0.0.5", "10.0.0.53", udp(5000, 53, dns(0, Dns::kAxfr, {"example", "com"}))));
+    EXPECT_EQ(alert(), "10.0.0.5 asked 10.0.0.53 for a copy of the whole example.com zone");
+}
+
+TEST_F(DetectorTest, FlagsManyFailedLookups) {
+    const auto fail = [&](int i) {
+        see(ipv4(IPPROTO_UDP, "10.0.0.53", "10.0.0.5", udp(53, 5000, dns(0x8183, 1, {"x" + std::to_string(i), "example"}))));
+    };
+    for (int i = 0; i < 100; ++i) fail(1);
+    EXPECT_EQ(alert(), "0 alerts");
+    for (int i = 0; i < 20; ++i) fail(i);
+    EXPECT_EQ(alert(), "10.0.0.5 looked up 20+ names that do not exist within a minute");
+}
+
+TEST_F(DetectorTest, FlagsPasswordGuessingAndServerErrors) {
+    const auto respond = [&](const std::string& status, int times) {
+        for (int i = 0; i < times; ++i)
+            see(ipv4(IPPROTO_TCP, "10.0.0.80", "10.0.0.5", tcp(80, 5000, kAck, "HTTP/1.1 " + status + " x\r\n")));
+    };
+    respond("404", 50);
+    respond("401", 19);
+    EXPECT_EQ(alert(), "0 alerts");
+    respond("401", 1);
+    EXPECT_EQ(alert(), "10.0.0.80 refused 10.0.0.5 20+ times within a minute");
+    respond("500", 20);
+    EXPECT_EQ(detector.alerts.back().text, "web server 10.0.0.80 failed 20+ times within a minute");
+}
+
+TEST_F(DetectorTest, FlagsOutdatedTls) {
+    const auto choose = [&](std::uint16_t version) {
+        see(ipv4(IPPROTO_TCP, "10.0.0.80", "10.0.0.5", tcp(443, 5000, kAck, tlsRecord(2, version, {}))));
+    };
+    choose(0x0303);
+    EXPECT_EQ(alert(), "0 alerts");
+    choose(0x0301);
+    EXPECT_EQ(alert(), "10.0.0.80 still accepts TLS 1.0, which is no longer secure");
+}

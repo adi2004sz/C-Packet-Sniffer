@@ -37,7 +37,7 @@ if(BUILD_TESTING)
   FetchContent_MakeAvailable(googletest)
   include(GoogleTest)
 
-  add_executable(tests tests/packet_test.cpp tests/detector_test.cpp tests/stats_test.cpp tests/report_test.cpp tests/capture_test.cpp)
+  add_executable(tests tests/protocols_test.cpp tests/packet_test.cpp tests/detector_test.cpp tests/stats_test.cpp tests/report_test.cpp tests/capture_test.cpp)
   target_link_libraries(tests PRIVATE core GTest::gtest_main)
   gtest_discover_tests(tests)
 endif()

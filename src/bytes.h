@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <string_view>
 
 using Bytes = std::span<const std::uint8_t>;
 
@@ -46,6 +47,12 @@ private:
 
 // Unprintable bytes are replaced so hostile text cannot inject terminal escape codes.
 std::string printable(Bytes text);
+
+std::string_view asText(Bytes data);
+std::string lower(std::string_view text);
+
+// Removes the first line from the text and returns it without its line ending.
+std::string_view takeLine(std::string_view& text);
 
 std::string macText(Bytes mac);
 std::string ipText(Bytes address);  // 4 bytes for IPv4, 16 for IPv6

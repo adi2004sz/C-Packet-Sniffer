@@ -28,6 +28,11 @@ struct Device {
     bool hasVirtualMac() const { return mac.size() > 1 && std::string_view("2367abef").find(mac[1]) != std::string_view::npos; }
 };
 
+struct WebServer {
+    std::uint64_t responses = 0, clientErrors = 0, serverErrors = 0;
+    std::uint64_t errors() const { return clientErrors + serverErrors; }
+};
+
 using Counts = std::unordered_map<std::string, std::uint64_t>;
 
 class Stats {
@@ -39,13 +44,15 @@ public:
     std::time_t duration() const { return bytesPerSecond.empty() ? 0 : last_ - first_ + 1; }
 
     std::uint64_t packets = 0, bytes = 0, malformed = 0;
-    Counts services, domains, vlans;
+    Counts services, domains, sites, vlans;
     std::unordered_map<std::string, Host> hosts;
     std::unordered_map<std::string, Device> devices;  // by IP address
+    std::unordered_map<std::string, WebServer> webServers;
     std::deque<std::uint64_t> bytesPerSecond;
     Detector detector;
 
 private:
+    void countNames(const Packet& packet);
     void updateDevices(const Packet& packet, std::time_t when);
 
     std::time_t first_ = 0, last_ = 0;

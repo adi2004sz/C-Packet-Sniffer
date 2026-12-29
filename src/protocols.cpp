@@ -1,5 +1,7 @@
 #include "protocols.h"
 
+#include <charconv>
+
 namespace {
 
 std::optional<std::string> readDnsName(Reader& in) {
@@ -18,10 +20,62 @@ Message parseDns(Bytes data) {
     const auto flags = in.u16();
     const auto questions = in.u16();
     in.skip(6);
-    const bool response = flags & 0x8000;
     const auto name = readDnsName(in);
-    if (response || questions == 0 || !name || name->empty()) return {};
-    return Dns{*name};
+    const auto type = in.u16();
+    if (!in.ok() || questions == 0 || !name || name->empty()) return {};
+    return Dns{.name = *name, .type = type, .response = (flags & 0x8000) != 0, .result = flags & 0x000f};
+}
+
+Message parseHttp(Bytes data) {
+    auto text = asText(data);
+    const auto first = takeLine(text);
+    if (first.starts_with("HTTP/1.") && first.size() >= 12) {
+        Http out;
+        std::from_chars(first.data() + 9, first.data() + 12, out.status);
+        return out.status >= 100 ? Message(out) : Message();
+    }
+    if (first.find(" HTTP/1.") == first.npos) return {};
+
+    while (!text.empty()) {
+        const auto line = takeLine(text);
+        if (line.empty()) break;
+        if (!lower(line.substr(0, 5)).starts_with("host:")) continue;
+        const auto start = line.find_first_not_of(' ', 5);
+        if (start != line.npos) return Http{.host = printable(data.subspan(line.data() + start - asText(data).data(), line.size() - start))};
+    }
+    return Http{};
+}
+
+std::string readServerName(Reader& in) {
+    constexpr std::uint16_t kServerNameExtension = 0;
+    in.skip(in.u8());   // session id
+    in.skip(in.u16());  // cipher suites
+    in.skip(in.u8());   // compression methods
+    in.skip(2);
+    while (in.ok()) {
+        const auto type = in.u16();
+        const auto body = in.bytes(in.u16());
+        if (type != kServerNameExtension || !in.ok()) continue;
+        Reader names(body);
+        names.skip(3);
+        return printable(names.bytes(names.u16()));
+    }
+    return {};
+}
+
+Message parseTls(Bytes data) {
+    constexpr std::uint8_t kHandshake = 22, kClientHello = 1, kServerHello = 2;
+    Reader in(data);
+    const auto record = in.u8();
+    in.skip(4);
+    const auto message = in.u8();
+    in.skip(3);
+    const auto version = in.u16();
+    in.skip(32);
+    if (!in.ok() || record != kHandshake) return {};
+    if (message == kServerHello) return Tls{.version = version};
+    if (message == kClientHello) return Tls{.serverName = readServerName(in)};
+    return {};
 }
 
 Message parseDhcp(Bytes data) {
@@ -62,7 +116,14 @@ Message parseIcmp(Bytes data, bool v6) {
 }
 
 Message parseMessage(Protocol transport, std::uint16_t srcPort, std::uint16_t dstPort, Bytes payload) {
-    if (transport == Protocol::Udp && dstPort == 53) return parseDns(payload);
-    if (transport == Protocol::Udp && (dstPort == 67 || srcPort == 67)) return parseDhcp(payload);
-    return {};
+    const auto uses = [&](std::uint16_t port) { return srcPort == port || dstPort == port; };
+    if (transport == Protocol::Udp) {
+        if (uses(53)) return parseDns(payload);
+        if (uses(67)) return parseDhcp(payload);
+        return {};
+    }
+    if (payload.empty()) return {};
+    if (uses(53)) return parseDns(payload.subspan(std::min<std::size_t>(2, payload.size())));  // skip the length
+    if (payload[0] == 22) return parseTls(payload);
+    return parseHttp(payload);
 }

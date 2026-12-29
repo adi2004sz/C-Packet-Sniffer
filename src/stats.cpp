@@ -52,12 +52,26 @@ void Stats::add(const std::optional<Packet>& packet, std::size_t size, std::time
         slot(hosts, packet->src).sent += size;
         slot(hosts, packet->dst).received += size;
     }
-    if (const auto* dns = std::get_if<Dns>(&packet->message)) ++slot(domains, dns->name);
 
     if (packet->vlan) vlans[std::to_string(*packet->vlan)] += size;
 
+    countNames(*packet);
     updateDevices(*packet, when);
     detector.inspect(*packet, when);
+}
+
+void Stats::countNames(const Packet& p) {
+    if (const auto* dns = std::get_if<Dns>(&p.message); dns && !dns->response) ++slot(domains, dns->name);
+    if (const auto* tls = std::get_if<Tls>(&p.message); tls && !tls->serverName.empty()) ++slot(sites, tls->serverName);
+
+    const auto* http = std::get_if<Http>(&p.message);
+    if (!http) return;
+    if (!http->host.empty()) ++slot(sites, http->host);
+    if (http->status == 0) return;
+    auto& server = slot(webServers, p.src);
+    ++server.responses;
+    if (http->status >= 500) ++server.serverErrors;
+    else if (http->status >= 400) ++server.clientErrors;
 }
 
 void Stats::updateDevices(const Packet& p, std::time_t when) {

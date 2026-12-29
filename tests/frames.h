@@ -45,18 +45,35 @@ inline Frame ipv6(std::uint8_t next, const std::string& src, const std::string& 
 
 inline constexpr std::uint8_t kSyn = 0x02, kAck = 0x10;
 
+inline Frame tcp(std::uint16_t srcPort, std::uint16_t dstPort, std::uint8_t flags, const Frame& payload) {
+    return u16(srcPort) + u16(dstPort) + Frame(8, 0) + Frame{0x50, flags} + Frame(6, 0) + payload;
+}
+
 inline Frame tcp(std::uint16_t srcPort, std::uint16_t dstPort, std::uint8_t flags, const std::string& payload = "") {
-    return u16(srcPort) + u16(dstPort) + Frame(8, 0) + Frame{0x50, flags} + Frame(6, 0) + text(payload);
+    return tcp(srcPort, dstPort, flags, text(payload));
 }
 
 inline Frame udp(std::uint16_t srcPort, std::uint16_t dstPort, const Frame& payload) {
     return u16(srcPort) + u16(dstPort) + u16(8 + payload.size()) + Frame(2, 0) + payload;
 }
 
-inline Frame dnsQuery(std::initializer_list<std::string> labels) {
-    Frame out = Frame{0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0};
+inline Frame dns(std::uint16_t flags, std::uint8_t type, std::initializer_list<std::string> labels) {
+    Frame out = Frame{0, 1} + u16(flags) + Frame{0, 1, 0, 0, 0, 0, 0, 0};
     for (const auto& label : labels) out = out + Frame{std::uint8_t(label.size())} + text(label);
-    return out + Frame{0, 0, 1, 0, 1};
+    return out + Frame{0, 0, type, 0, 1};
+}
+
+inline Frame dnsQuery(std::initializer_list<std::string> labels) { return dns(0x0100, 1, labels); }
+
+inline Frame tlsRecord(std::uint8_t type, std::uint16_t version, const Frame& rest) {
+    const Frame hello = u16(version) + Frame(32, 0) + rest;
+    return Frame{22, 3, 1} + u16(hello.size() + 4) + Frame{type, 0} + u16(hello.size()) + hello;
+}
+
+inline Frame clientHello(const std::string& name) {
+    const Frame serverName = Frame{0} + u16(name.size()) + text(name);
+    const Frame extensions = Frame{0, 23, 0, 0, 0, 0} + u16(serverName.size() + 2) + u16(serverName.size()) + serverName;
+    return tlsRecord(1, 0x0303, Frame{0, 0, 2, 0x13, 1, 1, 0} + u16(extensions.size()) + extensions);
 }
 
 inline Frame dhcp(std::uint8_t type, std::uint8_t lastMacByte, const std::string& assignedIp, const std::string& server,

@@ -62,6 +62,28 @@ void Detector::on(const IcmpRedirect& redirect, const Packet& p, std::time_t whe
     alert("icmp-redirect", std::format("{} tells {} to send traffic through {}", p.src, p.dst, redirect.gateway), when);
 }
 
+void Detector::on(const Dns& dns, const Packet& p, std::time_t when) {
+    if (!dns.response && (dns.type == Dns::kAxfr || dns.type == Dns::kIxfr))
+        alert("zone-transfer", std::format("{} asked {} for a copy of the whole {} zone", p.src, p.dst, dns.name), when);
+    if (dns.response && dns.result == Dns::kNoSuchName && failedLookups_.add(p.dst, dns.name, when))
+        alert("failed-lookups", std::format("{} looked up 20+ names that do not exist within a minute", p.dst), when);
+}
+
+void Detector::on(const Http& http, const Packet& p, std::time_t when) {
+    const auto event = std::to_string(++events_);
+    const bool refused = http.status == 401 || http.status == 407;
+    if (refused && refusedLogins_.add(p.dst + " " + p.src, event, when))
+        alert("password-guessing", std::format("{} refused {} 20+ times within a minute", p.src, p.dst), when);
+    if (http.status >= 500 && serverErrors_.add(p.src, event, when))
+        alert("server-errors", std::format("web server {} failed 20+ times within a minute", p.src), when);
+}
+
+void Detector::on(const Tls& tls, const Packet& p, std::time_t when) {
+    if (tls.version == 0 || tls.version >= 0x0303) return;
+    const auto* name = tls.version == 0x0302 ? "TLS 1.1" : tls.version == 0x0301 ? "TLS 1.0" : "SSL 3.0";
+    alert("weak-tls", std::format("{} still accepts {}, which is no longer secure", p.src, name), when);
+}
+
 void Detector::alert(std::string kind, std::string text, std::time_t when) {
     auto known = std::ranges::find(alerts, text, &Alert::text);
     if (known == alerts.end() && std::ranges::count(alerts, kind, &Alert::kind) >= std::ptrdiff_t(kMaxAlertsPerKind)) {
