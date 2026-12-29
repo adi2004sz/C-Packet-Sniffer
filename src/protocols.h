@@ -16,11 +16,17 @@ struct IcmpRedirect {
     std::string gateway;
 };
 
+struct Dhcp {
+    enum Type { kDiscover = 1, kOffer = 2, kRequest = 3, kAck = 5 };
+    int type = 0;
+    std::string clientMac, clientName, assignedIp, server;
+};
+
 struct Dns {
     std::string name;
 };
 
-using Message = std::variant<std::monostate, Arp, IcmpRedirect, Dns>;
+using Message = std::variant<std::monostate, Arp, IcmpRedirect, Dhcp, Dns>;
 
 Message parseIcmp(Bytes data, bool v6);
 

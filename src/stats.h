@@ -6,6 +6,7 @@
 #include <deque>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -16,6 +17,15 @@
 struct Host {
     std::uint64_t sent = 0, received = 0;
     std::uint64_t total() const { return sent + received; }
+};
+
+struct Device {
+    std::string mac, name;
+    std::string vlan;
+    std::time_t lastSeen = 0;
+
+    // Virtual machines and phones that hide their real address use locally administered MACs.
+    bool hasVirtualMac() const { return mac.size() > 1 && std::string_view("2367abef").find(mac[1]) != std::string_view::npos; }
 };
 
 using Counts = std::unordered_map<std::string, std::uint64_t>;
@@ -31,11 +41,15 @@ public:
     std::uint64_t packets = 0, bytes = 0, malformed = 0;
     Counts services, domains, vlans;
     std::unordered_map<std::string, Host> hosts;
+    std::unordered_map<std::string, Device> devices;  // by IP address
     std::deque<std::uint64_t> bytesPerSecond;
     Detector detector;
 
 private:
+    void updateDevices(const Packet& packet, std::time_t when);
+
     std::time_t first_ = 0, last_ = 0;
+    std::unordered_map<std::string, std::string> nameByMac_;
 };
 
 template <class Map, class Weight>

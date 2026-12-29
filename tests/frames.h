@@ -59,6 +59,17 @@ inline Frame dnsQuery(std::initializer_list<std::string> labels) {
     return out + Frame{0, 0, 1, 0, 1};
 }
 
+inline Frame dhcp(std::uint8_t type, std::uint8_t lastMacByte, const std::string& assignedIp, const std::string& server,
+                  const std::string& name = "") {
+    Frame out = Frame(16, 0) + ip(AF_INET, assignedIp) + Frame(8, 0) + Frame{2, 0, 0, 0, 0, lastMacByte} +
+                Frame(10 + 64 + 128, 0) + Frame{0x63, 0x82, 0x53, 0x63, 53, 1, type};
+    if (!server.empty()) out = out + Frame{54, 4} + ip(AF_INET, server);
+    if (!name.empty()) out = out + Frame{12, std::uint8_t(name.size())} + text(name);
+    const bool fromServer = !server.empty();
+    return ipv4(IPPROTO_UDP, fromServer ? server : "0.0.0.0", "255.255.255.255",
+                udp(fromServer ? 67 : 68, fromServer ? 68 : 67, out + Frame{255}));
+}
+
 inline Frame arpReply(std::uint8_t lastMacByte, const std::string& senderIp) {
     return ethernet(0x0806, Frame{0, 1, 8, 0, 6, 4, 0, 2, 2, 0, 0, 0, 0, lastMacByte} + ip(AF_INET, senderIp) +
                                 Frame(6, 0) + ip(AF_INET, "10.0.0.99"));

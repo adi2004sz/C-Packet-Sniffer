@@ -145,6 +145,18 @@ TEST_F(StatsTest, FlagsChangedArpOwner) {
     EXPECT_EQ(stats.detector.alerts[0].text, "10.0.0.254 moved from 02:00:00:00:00:01 to 02:00:00:00:00:02");
 }
 
+TEST_F(StatsTest, ListsDevicesWithTheirDhcpNames) {
+    see(dhcp(Dhcp::kRequest, 7, "0.0.0.0", "", "Laptop-7"));
+    see(withVlan(dhcp(Dhcp::kAck, 7, "10.0.0.20", "10.0.0.1"), 0x8100, 30));
+    see(arpReply(9, "10.0.0.21"));
+    ASSERT_EQ(stats.devices.size(), 2);
+    EXPECT_EQ(stats.devices["10.0.0.20"].name, "laptop-7");
+    EXPECT_EQ(stats.devices["10.0.0.20"].mac, "02:00:00:00:00:07");
+    EXPECT_EQ(stats.devices["10.0.0.20"].vlan, "30");
+    EXPECT_TRUE(stats.devices["10.0.0.21"].hasVirtualMac());
+    EXPECT_FALSE((Device{.mac = "3c:7c:3f:4e:df:89"}).hasVirtualMac());
+}
+
 TEST_F(StatsTest, MemoryStaysBounded) {
     for (std::size_t i = 0; i < kMaxTracked + 500; ++i)
         see(ipv4(IPPROTO_UDP, "10.1." + std::to_string(i / 250) + "." + std::to_string(i % 250), "10.0.0.2", udp(1, 2, {})));

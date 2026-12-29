@@ -24,6 +24,31 @@ Message parseDns(Bytes data) {
     return Dns{*name};
 }
 
+Message parseDhcp(Bytes data) {
+    constexpr std::uint32_t kMagicCookie = 0x63825363;
+    constexpr std::uint8_t kPad = 0, kHostName = 12, kMessageType = 53, kServer = 54, kEnd = 255;
+
+    Dhcp out;
+    Reader in(data);
+    in.skip(16);
+    out.assignedIp = ipText(in.bytes(4));
+    in.skip(8);
+    out.clientMac = macText(in.bytes(6));
+    in.skip(10 + 64 + 128);
+    if (in.u32() != kMagicCookie) return {};
+
+    while (in.ok()) {
+        const auto option = in.u8();
+        if (option == kPad) continue;
+        if (option == kEnd) break;
+        const auto value = in.bytes(in.u8());
+        if (option == kMessageType && value.size() == 1) out.type = value[0];
+        if (option == kHostName) out.clientName = printable(value);
+        if (option == kServer) out.server = ipText(value);
+    }
+    return in.ok() && out.type != 0 ? Message(out) : Message();
+}
+
 }  // namespace
 
 Message parseIcmp(Bytes data, bool v6) {
@@ -36,7 +61,8 @@ Message parseIcmp(Bytes data, bool v6) {
     return IcmpRedirect{ipText(gateway)};
 }
 
-Message parseMessage(Protocol transport, std::uint16_t, std::uint16_t dstPort, Bytes payload) {
+Message parseMessage(Protocol transport, std::uint16_t srcPort, std::uint16_t dstPort, Bytes payload) {
     if (transport == Protocol::Udp && dstPort == 53) return parseDns(payload);
+    if (transport == Protocol::Udp && (dstPort == 67 || srcPort == 67)) return parseDhcp(payload);
     return {};
 }

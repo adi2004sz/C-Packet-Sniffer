@@ -56,5 +56,25 @@ void Stats::add(const std::optional<Packet>& packet, std::size_t size, std::time
 
     if (packet->vlan) vlans[std::to_string(*packet->vlan)] += size;
 
+    updateDevices(*packet, when);
     detector.inspect(*packet, when);
+}
+
+void Stats::updateDevices(const Packet& p, std::time_t when) {
+    std::string ip, mac;
+    if (const auto* arp = std::get_if<Arp>(&p.message)) {
+        ip = p.src;
+        mac = arp->mac;
+    } else if (const auto* dhcp = std::get_if<Dhcp>(&p.message)) {
+        mac = dhcp->clientMac;
+        if (!dhcp->clientName.empty() && hasRoom(nameByMac_, mac)) nameByMac_[mac] = dhcp->clientName;
+        if (dhcp->type == Dhcp::kAck) ip = dhcp->assignedIp;
+    }
+    if (ip.empty() || ip == "0.0.0.0" || !hasRoom(devices, ip)) return;
+
+    const auto name = nameByMac_.find(mac);
+    devices[ip] = {.mac = mac,
+                   .name = name == nameByMac_.end() ? "" : name->second,
+                   .vlan = p.vlan ? std::to_string(*p.vlan) : "",
+                   .lastSeen = when};
 }

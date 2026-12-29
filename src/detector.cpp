@@ -32,6 +32,9 @@ void Detector::checkScans(const Packet& p, std::time_t when) {
 }
 
 void Detector::checkFrame(const Packet& p, std::time_t when) {
+    // 169.254.169.254 is the metadata service of cloud providers.
+    if (p.src.starts_with("169.254.") && p.src != "169.254.169.254")
+        alert("no-dhcp-lease", std::format("{} chose its own address, so it got none from DHCP", p.src), when);
     if (p.doubleTagged)
         alert("vlan-hopping", std::format("{} sent a frame with two VLAN tags, outer VLAN {}", p.srcMac, *p.vlan), when);
 }
@@ -42,6 +45,17 @@ void Detector::on(const Arp& arp, const Packet& p, std::time_t when) {
     if (!mac.empty() && mac != arp.mac)
         alert("arp-change", std::format("{} moved from {} to {}", p.src, mac, arp.mac), when);
     mac = arp.mac;
+}
+
+void Detector::on(const Dhcp& dhcp, const Packet& p, std::time_t when) {
+    if (dhcp.type == Dhcp::kDiscover && dhcpClients_.add("", dhcp.clientMac, when))
+        alert("dhcp-flood", "50+ new devices asked for an address within a minute, the address pool may run out", when);
+    if (dhcp.type != Dhcp::kOffer && dhcp.type != Dhcp::kAck) return;
+
+    const auto& server = dhcp.server.empty() ? p.src : dhcp.server;
+    if (dhcpServer_.empty()) dhcpServer_ = server;
+    if (server != dhcpServer_)
+        alert("second-dhcp-server", std::format("{} hands out addresses too, first seen server is {}", server, dhcpServer_), when);
 }
 
 void Detector::on(const IcmpRedirect& redirect, const Packet& p, std::time_t when) {
