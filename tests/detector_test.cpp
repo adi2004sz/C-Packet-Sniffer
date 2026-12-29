@@ -140,3 +140,19 @@ TEST_F(DetectorTest, TellsFailoverFromTwoMasters) {
     for (const auto* router : {"10.0.0.2", "10.0.0.3", "10.0.0.2"}) see(vrrp(router, 5, "10.0.0.100"));
     EXPECT_EQ(detector.alerts.back().text, "10.0.0.2 and 10.0.0.3 both act as master of virtual router 5");
 }
+
+TEST_F(DetectorTest, TreatsVlansAsSeparateNetworks) {
+    see(withVlan(dhcp(Dhcp::kOffer, 1, "10.1.0.9", "10.1.0.1"), 0x8100, 10));
+    see(withVlan(dhcp(Dhcp::kOffer, 2, "10.2.0.9", "10.2.0.1"), 0x8100, 20));
+    see(withVlan(arpReply(1, "10.0.0.1"), 0x8100, 10));
+    see(withVlan(arpReply(2, "10.0.0.1"), 0x8100, 20));
+    EXPECT_EQ(alert(), "0 alerts");
+    see(withVlan(dhcp(Dhcp::kOffer, 1, "10.1.0.9", "10.1.0.66"), 0x8100, 10));
+    EXPECT_EQ(alert(), "10.1.0.66 hands out addresses too, first seen server is 10.1.0.1");
+}
+
+TEST_F(DetectorTest, IgnoresFailedReverseLookups) {
+    for (int i = 0; i < 40; ++i)
+        see(ipv4(IPPROTO_UDP, "10.0.0.53", "10.0.0.5", udp(53, 5000, dns(0x8183, 12, {std::to_string(i), "in-addr", "arpa"}))));
+    EXPECT_EQ(alert(), "0 alerts");
+}

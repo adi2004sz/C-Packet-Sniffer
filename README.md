@@ -102,7 +102,7 @@ cmake --build build-fuzz -j && ./build-fuzz/fuzz_packet -max_total_time=60
 - Linux and Ethernet-style interfaces only.
 - TCP streams are not reassembled, so a login or site name split across packets can be missed.
 - On a switched network you only see your own traffic, unless the switch mirrors a port to you.
-- Some alerts can be harmless: `arp-change` when DHCP gives an address to another device, `second-dhcp-server` with a redundant pair, `zone-transfer` from a secondary DNS server.
+- Some alerts can be harmless: `arp-change` when DHCP gives an address to another device, `second-dhcp-server` with a redundant pair, `zone-transfer` from a secondary DNS server, `host-sweep` from a mail server or a monitoring system.
 - The first DHCP server seen is assumed to be the real one.
 
 Only capture traffic on networks where you have permission.

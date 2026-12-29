@@ -8,6 +8,13 @@
 #include "bounded.h"
 #include "login.h"
 
+namespace {
+
+// VLANs are separate networks, so the same address or role can legitimately exist in each.
+std::string inVlan(const Packet& p, const std::string& key) { return std::format("{}/{}", p.vlan.value_or(0), key); }
+
+}  // namespace
+
 void Detector::inspect(const Packet& p, std::time_t when) {
     checkFrame(p, when);
     checkCredentials(p, when);
@@ -39,7 +46,7 @@ void Detector::checkFrame(const Packet& p, std::time_t when) {
     if (p.src.starts_with("169.254.") && p.src != "169.254.169.254")
         alert("no-dhcp-lease", std::format("{} chose its own address, so it got none from DHCP", p.src), when);
     if (p.doubleTagged)
-        alert("vlan-hopping", std::format("{} sent a frame with two VLAN tags, outer VLAN {}", p.srcMac, *p.vlan), when);
+        alert("vlan-hopping", std::format("{} sent a frame with two VLAN tags, outer VLAN {}", p.srcMac, p.vlan.value_or(0)), when);
 }
 
 void Detector::checkExposure(const Packet& p, std::time_t when) {
@@ -53,8 +60,8 @@ void Detector::checkExposure(const Packet& p, std::time_t when) {
 }
 
 void Detector::on(const Arp& arp, const Packet& p, std::time_t when) {
-    if (p.src == "0.0.0.0" || !hasRoom(macByIp_, p.src)) return;
-    auto& mac = macByIp_[p.src];
+    if (p.src == "0.0.0.0" || !hasRoom(macByIp_, inVlan(p, p.src))) return;
+    auto& mac = macByIp_[inVlan(p, p.src)];
     const bool changed = !mac.empty() && mac != arp.mac;
     if (changed && routerByVirtualIp_.contains(p.src))
         alert("failover", std::format("shared address {} moved to {}, a backup router took over", p.src, arp.mac), when);
@@ -64,14 +71,15 @@ void Detector::on(const Arp& arp, const Packet& p, std::time_t when) {
 }
 
 void Detector::on(const Dhcp& dhcp, const Packet& p, std::time_t when) {
-    if (dhcp.type == Dhcp::kDiscover && dhcpClients_.add("", dhcp.clientMac, when))
+    if (dhcp.type == Dhcp::kDiscover && dhcpClients_.add(inVlan(p, ""), dhcp.clientMac, when))
         alert("dhcp-flood", "50+ new devices asked for an address within a minute, the address pool may run out", when);
     if (dhcp.type != Dhcp::kOffer && dhcp.type != Dhcp::kAck) return;
 
     const auto& server = dhcp.server.empty() ? p.src : dhcp.server;
-    if (dhcpServer_.empty()) dhcpServer_ = server;
-    if (server != dhcpServer_)
-        alert("second-dhcp-server", std::format("{} hands out addresses too, first seen server is {}", server, dhcpServer_), when);
+    auto& known = dhcpServerByVlan_[inVlan(p, "")];
+    if (known.empty()) known = server;
+    if (server != known)
+        alert("second-dhcp-server", std::format("{} hands out addresses too, first seen server is {}", server, known), when);
 }
 
 void Detector::on(const IcmpRedirect& redirect, const Packet& p, std::time_t when) {
@@ -81,7 +89,10 @@ void Detector::on(const IcmpRedirect& redirect, const Packet& p, std::time_t whe
 void Detector::on(const Dns& dns, const Packet& p, std::time_t when) {
     if (!dns.response && (dns.type == Dns::kAxfr || dns.type == Dns::kIxfr))
         alert("zone-transfer", std::format("{} asked {} for a copy of the whole {} zone", p.src, p.dst, dns.name), when);
-    if (dns.response && dns.result == Dns::kNoSuchName && failedLookups_.add(p.dst, dns.name, when))
+
+    // Many addresses have no name, so failed reverse lookups (address to name) are normal.
+    const bool reverse = dns.name.ends_with(".arpa");
+    if (dns.response && dns.result == Dns::kNoSuchName && !reverse && failedLookups_.add(p.dst, dns.name, when))
         alert("failed-lookups", std::format("{} looked up 20+ names that do not exist within a minute", p.dst), when);
 }
 
@@ -109,7 +120,7 @@ void Detector::on(const Ntp& ntp, const Packet& p, std::time_t when) {
 }
 
 void Detector::on(const Vrrp& vrrp, const Packet& p, std::time_t when) {
-    const auto router = std::format("{}/{}", p.vlan.value_or(0), vrrp.routerId);
+    const auto router = inVlan(p, std::to_string(vrrp.routerId));
     if (!hasRoom(masterByRouter_, router)) return;
     for (const auto& ip : vrrp.virtualIps)
         if (hasRoom(routerByVirtualIp_, ip)) routerByVirtualIp_[ip] = router;

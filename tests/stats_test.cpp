@@ -168,6 +168,18 @@ TEST_F(StatsTest, CountsSitesAndWebErrors) {
     EXPECT_EQ(stats.webServers["10.0.0.1"].serverErrors, 2);
 }
 
+TEST_F(StatsTest, OrdinaryTrafficKeepsDevicesFresh) {
+    see(arpReply(9, "10.0.0.21"));
+    see(withVlan(ipv4(IPPROTO_UDP, "10.0.0.21", "10.0.0.2", udp(1, 2, {})), 0x8100, 30), kNow + 500);
+    EXPECT_EQ(stats.devices["10.0.0.21"].lastSeen, kNow + 500);
+    EXPECT_EQ(stats.devices["10.0.0.21"].vlan, "30");
+}
+
+TEST_F(StatsTest, NamesTheServiceNotTheClientPort) {
+    see(ipv4(IPPROTO_TCP, "10.0.0.1", "10.0.0.2", tcp(443, 51820, kAck)));
+    EXPECT_TRUE(stats.services.contains("HTTPS"));
+}
+
 TEST_F(StatsTest, MemoryStaysBounded) {
     for (std::size_t i = 0; i < kMaxTracked + 500; ++i)
         see(ipv4(IPPROTO_UDP, "10.1." + std::to_string(i / 250) + "." + std::to_string(i % 250), "10.0.0.2", udp(1, 2, {})));

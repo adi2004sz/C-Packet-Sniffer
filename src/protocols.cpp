@@ -34,7 +34,8 @@ Message parseHttp(Bytes data) {
         std::from_chars(first.data() + 9, first.data() + 12, out.status);
         return out.status >= 100 ? Message(out) : Message();
     }
-    if (first.find(" HTTP/1.") == first.npos) return {};
+    const bool request = first.size() > 9 && first.substr(first.size() - 9).starts_with(" HTTP/1.");
+    if (!request) return {};
 
     while (!text.empty()) {
         const auto line = takeLine(text);
@@ -152,7 +153,11 @@ Message parseMessage(Protocol transport, std::uint16_t srcPort, std::uint16_t ds
         return {};
     }
     if (payload.empty()) return {};
-    if (uses(53)) return parseDns(payload.subspan(std::min<std::size_t>(2, payload.size())));  // skip the length
+    if (uses(53)) {
+        Reader in(payload);
+        const bool wholeMessage = in.u16() == in.rest().size();
+        return wholeMessage ? parseDns(in.rest()) : Message();
+    }
     if (payload[0] == 22) return parseTls(payload);
     return parseHttp(payload);
 }

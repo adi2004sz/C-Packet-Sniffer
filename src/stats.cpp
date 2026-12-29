@@ -14,7 +14,8 @@ std::string serviceName(const Packet& p) {
         {1194, "OpenVPN"}, {3306, "MySQL"},    {3389, "RDP"},       {4500, "IPsec"},   {5353, "mDNS"},  {5432, "PostgreSQL"},
         {6379, "Redis"},  {8080, "HTTP"},      {51820, "WireGuard"},
     };
-    for (auto port : {p.dstPort, p.srcPort})
+    // The lower port belongs to the service, the higher one is usually picked at random by the client.
+    for (auto port : {std::min(p.srcPort, p.dstPort), std::max(p.srcPort, p.dstPort)})
         if (auto it = names.find(port); it != names.end()) return it->second;
 
     switch (p.protocol) {
@@ -85,6 +86,11 @@ void Stats::countNames(const Packet& p) {
 }
 
 void Stats::updateDevices(const Packet& p, std::time_t when) {
+    if (const auto known = devices.find(p.src); known != devices.end()) {
+        known->second.lastSeen = when;
+        if (p.vlan) known->second.vlan = std::to_string(*p.vlan);
+    }
+
     std::string ip, mac;
     if (const auto* arp = std::get_if<Arp>(&p.message)) {
         ip = p.src;

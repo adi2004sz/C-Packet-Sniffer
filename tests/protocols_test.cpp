@@ -28,6 +28,7 @@ TEST(Protocols, ReadsDnsResponse) {
 TEST(Protocols, ReadsDnsOverTcp) {
     const auto query = frames::dns(0, Dns::kAxfr, {"example", "com"});
     EXPECT_EQ(expect<Dns>(parseMessage(Protocol::Tcp, 5000, 53, u16(query.size()) + query)).type, Dns::kAxfr);
+    EXPECT_EQ(parseMessage(Protocol::Tcp, 53, 5000, u16(9000) + query).index(), 0);  // one part of a longer answer
 }
 
 TEST(Protocols, ReadsHttp) {
@@ -35,6 +36,7 @@ TEST(Protocols, ReadsHttp) {
     EXPECT_EQ(expect<Http>(overTcp(text("HTTP/1.1 503 Service Unavailable\r\n"))).status, 503);
     EXPECT_EQ(overTcp(text("HTTP/1.1 abc")).index(), 0);
     EXPECT_EQ(overTcp(text("just some text")).index(), 0);
+    EXPECT_EQ(overTcp(text("\"GET / HTTP/1.1\" 200\nHost: from-a-log-file\n")).index(), 0);
 }
 
 TEST(Protocols, ReadsTls) {

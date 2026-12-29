@@ -42,7 +42,6 @@ private:
 
     BurstDetector portsPerTarget_, targetsPerPort_, dhcpClients_{50}, failedLookups_, refusedLogins_, serverErrors_, masterChanges_{4};
     std::uint64_t events_ = 0;
-    std::unordered_map<std::string, std::string> macByIp_;
+    std::unordered_map<std::string, std::string> macByIp_, dhcpServerByVlan_;
     std::unordered_map<std::string, std::string> masterByRouter_, routerByVirtualIp_;
-    std::string dhcpServer_;
 };
