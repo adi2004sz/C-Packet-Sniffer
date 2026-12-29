@@ -80,6 +80,16 @@ TEST(Parse, RejectsEveryTruncatedPrefix) {
     }
 }
 
+TEST(Parse, KeepsAddressesAndPortsOfShortenedCaptures) {
+    auto frame = ipv4(IPPROTO_TCP, "10.0.0.1", "10.0.0.2", tcp(5000, 443, kAck, "data"));
+    frame.resize(40);
+    EXPECT_FALSE(parse(frame));
+    const auto p = parse(frame, true);
+    ASSERT_TRUE(p);
+    EXPECT_EQ(p->src, "10.0.0.1");
+    EXPECT_EQ(p->dstPort, 443);
+}
+
 TEST(Parse, RejectsImpossibleHeaderLengths) {
     auto shortIp = ipv4(IPPROTO_TCP, "10.0.0.1", "10.0.0.2", tcp(1, 2, kSyn));
     shortIp[14] = 0x41;

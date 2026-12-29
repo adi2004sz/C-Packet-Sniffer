@@ -67,6 +67,35 @@ TEST_F(StatsTest, IgnoresHarmlessTraffic) {
     EXPECT_TRUE(stats.alerts.empty());
 }
 
+TEST_F(StatsTest, WordsThatLookLikeLoginsAreIgnored) {
+    send(21, "RETR bypass notes.txt\r\n");
+    send(143, "a1 SEARCH TEXT \"my login page\"\r\n");
+    send(80, "POST / HTTP/1.1\r\n\r\nAuthorization: Basic dTpw\r\n");
+    EXPECT_TRUE(stats.alerts.empty());
+}
+
+TEST_F(StatsTest, FindsLoginsInAnySpellingAndPort) {
+    for (const auto* header : {"Authorization:Basic dTpw", "authorization:  basic dTpw", "Proxy-Authorization: Basic dTpw"}) {
+        stats = {};
+        send(8000, std::string("GET / HTTP/1.1\r\nHost: a\r\n") + header + "\r\n\r\n");
+        EXPECT_EQ(stats.alerts.size(), 1) << header;
+    }
+    stats = {};
+    send(143, "a1 LOGIN user secret\r\n");
+    send(110, "USER me\r\nPASS secret\r\n");
+    EXPECT_EQ(stats.alerts.size(), 2);
+}
+
+TEST_F(StatsTest, AlertFloodDoesNotHideOtherKinds) {
+    for (std::size_t i = 0; i < Stats::kMaxAlertsPerKind + 50; ++i)
+        see(ipv4(IPPROTO_TCP, "10.9.0." + std::to_string(i), "10.0.0.2", tcp(5000, 23, kAck, "x")));
+    see(arpReply(1, "10.0.0.254"));
+    see(arpReply(2, "10.0.0.254"));
+    ASSERT_EQ(stats.alerts.size(), Stats::kMaxAlertsPerKind + 2);
+    EXPECT_EQ(stats.alerts[Stats::kMaxAlertsPerKind].count, 50);
+    EXPECT_EQ(stats.alerts.back().kind, "arp-change");
+}
+
 TEST_F(StatsTest, RepeatedAlertsAreCounted) {
     send(23, "a");
     send(23, "b");
@@ -75,15 +104,34 @@ TEST_F(StatsTest, RepeatedAlertsAreCounted) {
 }
 
 TEST_F(StatsTest, FlagsPortScan) {
-    for (std::size_t port = 1; port < Stats::kScanPorts; ++port) connect(port);
+    for (std::size_t port = 1; port < BurstDetector::kThreshold; ++port) connect(port);
     EXPECT_TRUE(stats.alerts.empty());
-    connect(Stats::kScanPorts);
+    connect(BurstDetector::kThreshold);
     ASSERT_EQ(stats.alerts.size(), 1);
     EXPECT_EQ(stats.alerts[0].kind, "port-scan");
 }
 
+TEST_F(StatsTest, FlagsPortScanAcrossMinuteBoundary) {
+    connect(1, kNow);
+    for (std::size_t i = 0; i < BurstDetector::kThreshold; ++i) connect(100 + i, kNow + (i < 10 ? 59 : 61));
+    ASSERT_EQ(stats.alerts.size(), 1);
+    EXPECT_EQ(stats.alerts[0].kind, "port-scan");
+}
+
+TEST_F(StatsTest, FlagsHostSweepButNotBrowsing) {
+    const auto visitManyHosts = [&](std::uint16_t port) {
+        for (std::size_t i = 1; i <= BurstDetector::kThreshold; ++i)
+            see(ipv4(IPPROTO_TCP, "10.0.0.1", "10.0.1." + std::to_string(i), tcp(5000, port, kSyn)));
+    };
+    visitManyHosts(443);
+    EXPECT_TRUE(stats.alerts.empty());
+    visitManyHosts(445);
+    ASSERT_EQ(stats.alerts.size(), 1);
+    EXPECT_EQ(stats.alerts[0].text, "10.0.0.1 tried port 445 on 20+ hosts");
+}
+
 TEST_F(StatsTest, SlowConnectionsAreNotAScan) {
-    for (std::size_t i = 1; i <= 2 * Stats::kScanPorts; ++i) connect(i, kNow + i * 10);
+    for (std::size_t i = 1; i <= 2 * BurstDetector::kThreshold; ++i) connect(i, kNow + i * 10);
     EXPECT_TRUE(stats.alerts.empty());
 }
 

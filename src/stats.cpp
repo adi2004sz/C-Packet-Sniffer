@@ -7,19 +7,54 @@
 
 namespace {
 
-struct CredentialRule {
-    std::uint16_t port;
-    std::string_view protocol, pattern;
-};
+std::string lower(std::string_view text) {
+    std::string out(text);
+    for (char& c : out) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
 
-constexpr CredentialRule kCredentialRules[] = {
-    {21, "FTP", "pass "},
-    {23, "Telnet", ""},
-    {80, "HTTP", "authorization: basic "},
-    {110, "POP3", "pass "},
-    {143, "IMAP", " login "},
-    {8080, "HTTP", "authorization: basic "},
-};
+bool isLoginLine(std::string_view protocol, std::string_view line) {
+    if (protocol == "IMAP") {
+        const auto tagEnd = line.find(' ');
+        return tagEnd != line.npos && line.substr(tagEnd + 1).starts_with("login ");
+    }
+    if (protocol == "HTTP") {
+        const auto colon = line.find(':');
+        const auto name = line.substr(0, colon);
+        if (colon == line.npos || (name != "authorization" && name != "proxy-authorization")) return false;
+        const auto value = line.find_first_not_of(" \t", colon + 1);
+        return value != line.npos && line.substr(value).starts_with("basic ");
+    }
+    return line.starts_with("pass ");
+}
+
+std::string_view loginProtocol(std::uint16_t port, std::string_view text) {
+    switch (port) {
+        case 21: return "FTP";
+        case 23: return "Telnet";
+        case 110: return "POP3";
+        case 143: return "IMAP";
+        case 80:
+        case 8080: return "HTTP";
+        default: return text.substr(0, text.find('\n')).find(" HTTP/1.") != text.npos ? "HTTP" : "";
+    }
+}
+
+// Returns the protocol that sent a password without encryption, or an empty string.
+std::string_view cleartextLogin(const Packet& p) {
+    std::string_view text(reinterpret_cast<const char*>(p.payload.data()), p.payload.size());
+    const auto protocol = loginProtocol(p.dstPort, text);
+    if (protocol.empty() || protocol == "Telnet") return protocol;
+
+    while (!text.empty()) {
+        const auto line = text.substr(0, text.find('\n'));
+        text.remove_prefix(std::min(text.size(), line.size() + 1));
+        const bool httpBodyStarts = protocol == "HTTP" && (line.empty() || line == "\r");
+        if (httpBodyStarts) break;
+        if (isLoginLine(protocol, lower(line))) return protocol;
+    }
+    return {};
+}
 
 std::string serviceName(const Packet& p) {
     static const std::map<std::uint16_t, std::string> names = {
@@ -50,12 +85,23 @@ auto& slot(Map& map, const std::string& key) {
     return hasRoom(map, key) ? map[key] : map["(other)"];
 }
 
-bool containsIgnoreCase(Bytes text, std::string_view pattern) {
-    return std::search(text.begin(), text.end(), pattern.begin(), pattern.end(),
-                       [](std::uint8_t a, char b) { return std::tolower(a) == b; }) != text.end();
-}
-
 }  // namespace
+
+bool BurstDetector::add(const std::string& key, const std::string& value, std::time_t when) {
+    const auto expired = [when](const auto& entry) { return when - entry.second >= kWindow; };
+    if (when - lastCleanup_ >= kWindow) {
+        std::erase_if(lastSeen_, [&](auto& entry) { return std::ranges::all_of(entry.second, expired); });
+        lastCleanup_ = when;
+    }
+    if (!hasRoom(lastSeen_, key)) return false;
+
+    auto& values = lastSeen_[key];
+    values[value] = when;
+    if (values.size() >= kThreshold) std::erase_if(values, expired);
+    if (values.size() < kThreshold) return false;
+    values.clear();
+    return true;
+}
 
 void Stats::tick(std::time_t now) {
     if (bytesPerSecond.empty()) {
@@ -86,28 +132,26 @@ void Stats::add(const std::optional<Packet>& packet, std::size_t size, std::time
     if (!packet->dnsQuery.empty()) ++slot(domains, packet->dnsQuery);
 
     checkCredentials(*packet, when);
-    checkPortScan(*packet, when);
+    checkScans(*packet, when);
     checkArpSpoofing(*packet, when);
 }
 
 void Stats::checkCredentials(const Packet& p, std::time_t when) {
     if (p.protocol != Protocol::Tcp || p.payload.empty()) return;
-    for (const auto& rule : kCredentialRules)
-        if (p.dstPort == rule.port && containsIgnoreCase(p.payload, rule.pattern))
-            alert("cleartext-login", std::format("{} login without encryption: {} -> {}", rule.protocol, p.src, p.dst), when);
+    if (const auto protocol = cleartextLogin(p); !protocol.empty())
+        alert("cleartext-login", std::format("{} login without encryption: {} -> {}", protocol, p.src, p.dst), when);
 }
 
-void Stats::checkPortScan(const Packet& p, std::time_t when) {
-    if (when - scanWindowStart_ >= kScanWindow) {
-        scannedPorts_.clear();
-        scanWindowStart_ = when;
-    }
-    const std::string pair = p.src + " -> " + p.dst;
-    if (!p.opensConnection || !hasRoom(scannedPorts_, pair)) return;
+void Stats::checkScans(const Packet& p, std::time_t when) {
+    if (!p.opensConnection) return;
+    const auto port = std::to_string(p.dstPort);
+    if (portsPerTarget_.add(p.src + " " + p.dst, port, when))
+        alert("port-scan", std::format("{} tried {}+ ports on {}", p.src, BurstDetector::kThreshold, p.dst), when);
 
-    auto& ports = scannedPorts_[pair];
-    if (ports.insert(p.dstPort).second && ports.size() == kScanPorts)
-        alert("port-scan", std::format("{} tried {}+ ports on {}", p.src, kScanPorts, p.dst), when);
+    // Normal browsing reaches many web servers, so those ports would only raise false alarms.
+    const bool web = p.dstPort == 80 || p.dstPort == 443;
+    if (!web && targetsPerPort_.add(p.src + " " + port, p.dst, when))
+        alert("host-sweep", std::format("{} tried port {} on {}+ hosts", p.src, port, BurstDetector::kThreshold), when);
 }
 
 void Stats::checkArpSpoofing(const Packet& p, std::time_t when) {
@@ -120,10 +164,14 @@ void Stats::checkArpSpoofing(const Packet& p, std::time_t when) {
 
 void Stats::alert(std::string kind, std::string text, std::time_t when) {
     auto known = std::ranges::find(alerts, text, &Alert::text);
+    if (known == alerts.end() && std::ranges::count(alerts, kind, &Alert::kind) >= std::ptrdiff_t(kMaxAlertsPerKind)) {
+        text = std::format("more {} alerts, not listed one by one", kind);
+        known = std::ranges::find(alerts, text, &Alert::text);
+    }
     if (known != alerts.end()) {
         ++known->count;
         known->when = when;
-    } else if (alerts.size() < kMaxAlerts) {
+    } else {
         alerts.push_back({when, std::move(kind), std::move(text)});
     }
 }

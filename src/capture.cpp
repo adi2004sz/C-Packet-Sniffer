@@ -2,7 +2,9 @@
 
 #include <arpa/inet.h>
 
+#include <cstdio>
 #include <format>
+#include <fstream>
 #include <stdexcept>
 
 namespace {
@@ -18,10 +20,17 @@ Interfaces interfaces() {
     return {all, pcap_freealldevs};
 }
 
+bool isEthernet(const std::string& interface) {
+    constexpr int kEthernet = 1, kLoopback = 772;
+    int type = 0;
+    std::ifstream("/sys/class/net/" + interface + "/type") >> type;
+    return type == kEthernet || type == kLoopback;
+}
+
 }  // namespace
 
 Capture::Capture(pcap_t* pcap, bool isLive) : pcap_(pcap, pcap_close), isLive_(isLive) {
-    if (pcap_datalink(pcap) != DLT_EN10MB) throw std::runtime_error("only Ethernet captures are supported");
+    if (pcap_datalink(pcap) != DLT_EN10MB) throw std::runtime_error("only Ethernet captures are supported, see --list");
 }
 
 Capture Capture::live(const std::string& interface) {
@@ -70,6 +79,8 @@ bool Capture::read(const Handler& handler) {
     };
     const int count = pcap_dispatch(pcap_.get(), kBatch, onPacket, reinterpret_cast<u_char*>(&context));
     if (count < 0) fail("capture stopped");
+    if (output_ && (pcap_dump_flush(output_.get()) != 0 || std::ferror(pcap_dump_file(output_.get()))))
+        throw std::runtime_error("cannot write capture, check the free disk space");
     return isLive_ || count > 0;
 }
 
@@ -80,14 +91,16 @@ std::uint64_t Capture::dropped() const {
 
 std::string defaultInterface() {
     const auto all = interfaces();
-    if (!all) throw std::runtime_error("no network interface available, try running with sudo");
-    return all->name;
+    for (auto* i = all.get(); i; i = i->next)
+        if (isEthernet(i->name)) return i->name;
+    throw std::runtime_error("no network interface available, try running with sudo");
 }
 
 std::string listInterfaces() {
     std::string out;
     const auto all = interfaces();
     for (auto* i = all.get(); i; i = i->next) {
+        if (!isEthernet(i->name)) continue;
         out += std::format("{:<16}", i->name);
         for (auto* a = i->addresses; a; a = a->next) {
             if (!a->addr || a->addr->sa_family != AF_INET) continue;

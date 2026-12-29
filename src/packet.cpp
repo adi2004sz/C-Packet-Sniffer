@@ -48,20 +48,22 @@ std::string dnsQuestion(Bytes dns) {
 bool parseTransport(Packet& p, Bytes b) {
     if (p.protocol != Protocol::Tcp && p.protocol != Protocol::Udp) return true;
 
+    if (b.size() < 4) return false;
+    p.srcPort = u16(b, 0);
+    p.dstPort = u16(b, 2);
+
     const bool tcp = p.protocol == Protocol::Tcp;
     if (b.size() < (tcp ? 20 : 8)) return false;
     const std::size_t header = tcp ? (b[12] >> 4) * 4 : 8;
     if (header < (tcp ? 20 : 8) || header > b.size()) return false;
 
-    p.srcPort = u16(b, 0);
-    p.dstPort = u16(b, 2);
     p.payload = b.subspan(header);
     if (tcp) p.opensConnection = (b[13] & (TH_SYN | TH_ACK)) == TH_SYN;
     if (!tcp && p.dstPort == 53) p.dnsQuery = dnsQuestion(p.payload);
     return true;
 }
 
-std::optional<Packet> parseIpv4(Bytes b) {
+std::optional<Packet> parseIpv4(Bytes b, bool cutByCapture) {
     if (b.size() < 20 || b[0] >> 4 != 4) return {};
     const std::size_t header = (b[0] & 0x0f) * 4;
     if (header < 20 || header > b.size()) return {};
@@ -75,11 +77,11 @@ std::optional<Packet> parseIpv4(Bytes b) {
              .src = address(AF_INET, b.subspan(12)),
              .dst = address(AF_INET, b.subspan(16))};
     const bool firstFragment = (u16(b, 6) & 0x1fff) == 0;
-    if (firstFragment && !parseTransport(p, b.subspan(header))) return {};
+    if (firstFragment && !parseTransport(p, b.subspan(header)) && !cutByCapture) return {};
     return p;
 }
 
-std::optional<Packet> parseIpv6(Bytes b) {
+std::optional<Packet> parseIpv6(Bytes b, bool cutByCapture) {
     if (b.size() < 40 || b[0] >> 4 != 6) return {};
     const std::size_t length = u16(b, 4);
     std::uint8_t next = b[6];
@@ -103,7 +105,7 @@ std::optional<Packet> parseIpv6(Bytes b) {
     }
 
     p.protocol = toProtocol(next);
-    if (firstFragment && !parseTransport(p, b)) return {};
+    if (firstFragment && !parseTransport(p, b) && !cutByCapture) return {};
     return p;
 }
 
@@ -117,7 +119,7 @@ std::optional<Packet> parseArp(Bytes b) {
 
 }  // namespace
 
-std::optional<Packet> parse(Bytes frame) {
+std::optional<Packet> parse(Bytes frame, bool cutByCapture) {
     if (frame.size() < 14) return {};
     std::uint16_t type = u16(frame, 12);
     Bytes rest = frame.subspan(14);
@@ -129,9 +131,11 @@ std::optional<Packet> parse(Bytes frame) {
     }
 
     switch (type) {
-        case kIpv4: return parseIpv4(rest);
-        case kIpv6: return parseIpv6(rest);
-        case kArp: return parseArp(rest);
+        case kIpv4: return parseIpv4(rest, cutByCapture);
+        case kIpv6: return parseIpv6(rest, cutByCapture);
+        case kArp:
+            if (cutByCapture && rest.size() < 28) return Packet{.protocol = Protocol::Arp};
+            return parseArp(rest);
         default: return Packet{};
     }
 }

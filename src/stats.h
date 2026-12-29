@@ -5,7 +5,6 @@
 #include <ctime>
 #include <deque>
 #include <optional>
-#include <set>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -24,13 +23,24 @@ struct Alert {
     std::uint64_t count = 1;
 };
 
+// Tells when a key was seen with many different values within one minute.
+class BurstDetector {
+public:
+    static constexpr std::size_t kThreshold = 20;
+    static constexpr std::time_t kWindow = 60;
+
+    bool add(const std::string& key, const std::string& value, std::time_t when);
+
+private:
+    std::unordered_map<std::string, std::unordered_map<std::string, std::time_t>> lastSeen_;
+    std::time_t lastCleanup_ = 0;
+};
+
 class Stats {
 public:
     static constexpr std::size_t kHistorySeconds = 120;
     static constexpr std::size_t kMaxTracked = 10'000;
-    static constexpr std::size_t kMaxAlerts = 200;
-    static constexpr std::size_t kScanPorts = 20;
-    static constexpr std::time_t kScanWindow = 60;
+    static constexpr std::size_t kMaxAlertsPerKind = 100;
 
     void add(const std::optional<Packet>& packet, std::size_t bytes, std::time_t when);
     void tick(std::time_t now);
@@ -44,12 +54,12 @@ public:
 
 private:
     void checkCredentials(const Packet& p, std::time_t when);
-    void checkPortScan(const Packet& p, std::time_t when);
+    void checkScans(const Packet& p, std::time_t when);
     void checkArpSpoofing(const Packet& p, std::time_t when);
     void alert(std::string kind, std::string text, std::time_t when);
 
-    std::time_t first_ = 0, last_ = 0, scanWindowStart_ = 0;
-    std::unordered_map<std::string, std::set<std::uint16_t>> scannedPorts_;
+    std::time_t first_ = 0, last_ = 0;
+    BurstDetector portsPerTarget_, targetsPerPort_;
     std::unordered_map<std::string, std::string> macByIp_;
 };
 

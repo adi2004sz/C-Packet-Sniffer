@@ -2,9 +2,11 @@
 #include <poll.h>
 #include <unistd.h>
 
+#include <charconv>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 
@@ -20,7 +22,7 @@ constexpr auto kUsage = R"(Usage: sniffer [options]
   -r, --read FILE        analyze a .pcap file instead
   -w, --write FILE       also save the packets to a .pcap file
   -f, --filter EXPR      tcpdump-style filter, e.g. "port 53"
-  -t, --time SECONDS     stop a live capture after this long
+  -t, --time SECONDS     stop the live capture after this long
   -j, --json             print a JSON report instead of the dashboard
   -l, --list             list the available interfaces
   -h, --help             show this help
@@ -35,6 +37,15 @@ struct Options {
 };
 
 volatile std::sig_atomic_t stopped = 0;
+
+int parseSeconds(const char* text) {
+    int seconds = 0;
+    const char* end = text + std::strlen(text);
+    const auto [stop, error] = std::from_chars(text, end, seconds);
+    if (error != std::errc{} || stop != end || seconds <= 0)
+        throw std::runtime_error(std::string("--time needs a positive number of seconds, got: ") + text);
+    return seconds;
+}
 
 Options parseOptions(int argc, char** argv) {
     constexpr option longOptions[] = {
@@ -52,7 +63,7 @@ Options parseOptions(int argc, char** argv) {
             case 'r': options.input = optarg; break;
             case 'w': options.output = optarg; break;
             case 'f': options.filter = optarg; break;
-            case 't': options.seconds = std::atoi(optarg); break;
+            case 't': options.seconds = parseSeconds(optarg); break;
             case 'j': options.json = true; break;
             case 'l': std::cout << listInterfaces(); std::exit(0);
             case 'h': std::cout << kUsage; std::exit(0);
@@ -60,6 +71,8 @@ Options parseOptions(int argc, char** argv) {
         }
     }
     if (optind < argc) throw std::runtime_error(std::string("unexpected argument: ") + argv[optind]);
+    if (!options.input.empty() && (!options.interface.empty() || options.seconds))
+        throw std::runtime_error("--interface and --time only apply to live captures, not to --read");
     return options;
 }
 
@@ -105,10 +118,14 @@ int run(Options options) {
     const bool terminal = isatty(STDOUT_FILENO);
     Stats stats;
     View view{.source = live ? options.interface : options.input, .color = terminal && !std::getenv("NO_COLOR")};
-    if (terminal) view.width = terminalSize().width;
+    if (terminal) {
+        const auto size = terminalSize();
+        view.width = size.width;
+        view.height = size.height;
+    }
 
     const Capture::Handler onPacket = [&](Bytes frame, std::size_t length, std::time_t when) {
-        stats.add(parse(frame), length, when);
+        stats.add(parse(frame, frame.size() < length), length, when);
     };
 
     int exitCode = 0;

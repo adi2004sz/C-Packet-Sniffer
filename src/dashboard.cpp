@@ -1,6 +1,8 @@
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <regex>
+#include <set>
 
 #include "report.h"
 
@@ -52,7 +54,7 @@ std::string clock(std::time_t when) {
 }
 
 std::string bar(std::uint64_t value, std::uint64_t max, int width) {
-    const int filled = max ? int(double(value) / max * width + 0.5) : 0;
+    const int filled = max ? int(std::lround(double(value) / max * width)) : 0;
     return paint(kCyan, repeat("█", filled)) + paint(kDim, repeat("░", width - filled));
 }
 
@@ -65,7 +67,8 @@ std::string sparkline(const std::deque<std::uint64_t>& values, std::size_t width
     return paint(kGreen, out);
 }
 
-Lines box(const std::string& title, Lines rows, std::size_t height, int width) {
+Lines box(std::string title, Lines rows, std::size_t height, int width) {
+    title.resize(std::min<std::size_t>(title.size(), width - 6));
     rows.resize(height);
     Lines out{std::format("╭─ {} {}╮", paint(kBold, title), repeat("─", width - 5 - int(title.size())))};
     for (const auto& row : rows) out.push_back("│ " + fit(row, width - 4) + " │");
@@ -89,9 +92,10 @@ Lines domains(const Stats& stats, std::size_t rows, int width) {
 
 Lines hosts(const Stats& stats, std::size_t rows, int width) {
     const auto top = topHosts(stats, rows);
-    Lines out{paint(kDim, fit("address", 40) + std::format("{:>10} {:>10}", "sent", "received"))};
+    const int nameWidth = std::min(40, width - 26);
+    Lines out{paint(kDim, fit("address", nameWidth) + std::format("{:>10} {:>10}", "sent", "received"))};
     for (const auto& [name, host] : top)
-        out.push_back(std::format("{}{:>10} {:>10}  {}", fit(name, 40), human(host.sent), human(host.received),
+        out.push_back(std::format("{}{:>10} {:>10}  {}", fit(name, nameWidth), human(host.sent), human(host.received),
                                   bar(host.total(), top.front().second.total(), width - 67)));
     return out;
 }
@@ -100,9 +104,16 @@ Lines alerts(const Stats& stats, std::size_t rows) {
     if (stats.alerts.empty()) return {paint(kGreen, "✓ nothing suspicious so far")};
     auto recent = stats.alerts;
     std::ranges::stable_sort(recent, std::greater{}, &Alert::when);
-    if (recent.size() > rows) recent.resize(rows);
+
+    // The latest alert of each kind comes first, so a flood of one kind cannot hide the others.
+    std::set<std::string> seen;
+    std::vector<Alert> ordered, repeated;
+    for (const auto& a : recent) (seen.insert(a.kind).second ? ordered : repeated).push_back(a);
+    ordered.insert(ordered.end(), repeated.begin(), repeated.end());
+    ordered.resize(std::min(rows, ordered.size()));
+
     Lines out;
-    for (const auto& a : recent)
+    for (const auto& a : ordered)
         out.push_back(std::format("{} {} {}{}", paint(kDim, clock(a.when)), paint(kRed, "▲"), a.text,
                                   a.count > 1 ? paint(kDim, std::format("  x{}", a.count)) : ""));
     return out;
@@ -111,26 +122,40 @@ Lines alerts(const Stats& stats, std::size_t rows) {
 }  // namespace
 
 std::string dashboard(const Stats& stats, const View& view) {
-    const int width = std::clamp(view.width, 80, 140);
-    const int left = width / 2, right = width - left;
-    const std::size_t rows = std::clamp((view.height - 13) / 3, 3, 12);
+    const int width = std::clamp(view.width, 40, 140);
+    const bool sideBySide = width >= 80;
+    const std::size_t rows = std::clamp(sideBySide ? (view.height - 12) / 3 : (view.height - 14) / 4, 3, 12);
+    const std::size_t alertRows = std::max<std::size_t>(rows, 4);
     const auto seconds = stats.duration();
     const auto& history = stats.bytesPerSecond;
     const auto lastSecond = history.size() > 1 ? history[history.size() - 2] : 0;
 
-    Lines lines{std::format("{}  {}  {:02}:{:02}:{:02}  {} packets  {}  {}  {}", paint(kBold, "SNIFFER"),
-                            paint(kCyan, view.source), seconds / 3600, seconds / 60 % 60, seconds % 60, stats.packets,
-                            human(stats.bytes), paint(view.dropped ? kYellow : kDim, std::format("{} dropped", view.dropped)),
-                            paint(stats.alerts.empty() ? kGreen : kRed, std::format("{} alerts", stats.alerts.size())))};
-    const auto append = [&](const Lines& more) { lines.insert(lines.end(), more.begin(), more.end()); };
+    const auto warning = [](std::uint64_t count, const char* name) {
+        return count ? paint(kYellow, std::format("{} {}  ", count, name)) : "";
+    };
+    const auto header = std::format(
+        "{}  {}  {:02}:{:02}:{:02}  {} packets  {}  {}{}{}", paint(kBold, "SNIFFER"),
+        paint(stats.alerts.empty() ? kGreen : kRed, std::format("{} alerts", stats.alerts.size())), seconds / 3600,
+        seconds / 60 % 60, seconds % 60, stats.packets, human(stats.bytes), warning(view.dropped, "dropped"),
+        warning(stats.malformed, "malformed"), paint(kCyan, view.source));
 
+    // Boxes are added by importance and skipped when the terminal is too short for them.
+    Lines lines{fit(header, width)};
+    const auto append = [&](const Lines& more) {
+        if (int(lines.size() + more.size()) < view.height) lines.insert(lines.end(), more.begin(), more.end());
+    };
+
+    append(box("Alerts", alerts(stats, alertRows), alertRows, width));
     append(box(std::format("Traffic: {}/s (average {}/s)", human(lastSecond), human(seconds ? double(stats.bytes) / seconds : 0)),
                {sparkline(history, width - 4)}, 1, width));
-    const auto servicesBox = box("Services", services(stats, rows, left), rows, left);
+    const int left = sideBySide ? width / 2 : width, right = sideBySide ? width - left : width;
+    auto servicesBox = box("Services", services(stats, rows, left), rows, left);
     const auto domainsBox = box("DNS lookups", domains(stats, rows, right), rows, right);
-    for (std::size_t i = 0; i < servicesBox.size(); ++i) lines.push_back(servicesBox[i] + domainsBox[i]);
+    if (sideBySide)
+        for (std::size_t i = 0; i < servicesBox.size(); ++i) servicesBox[i] += domainsBox[i];
+    append(servicesBox);
+    if (!sideBySide) append(domainsBox);
     append(box("Top hosts", hosts(stats, rows, width), rows + 1, width));
-    append(box("Alerts", alerts(stats, rows), rows, width));
 
     std::string out;
     for (const auto& line : lines) out += line + "\n";
