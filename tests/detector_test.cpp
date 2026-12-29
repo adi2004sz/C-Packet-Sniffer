@@ -103,3 +103,40 @@ TEST_F(DetectorTest, FlagsOutdatedTls) {
     choose(0x0301);
     EXPECT_EQ(alert(), "10.0.0.80 still accepts TLS 1.0, which is no longer secure");
 }
+
+TEST_F(DetectorTest, FlagsServicesOpenToTheInternet) {
+    const auto accept = [&](const std::string& client, std::uint16_t port) {
+        see(ipv4(IPPROTO_TCP, "10.0.0.5", client, tcp(port, 5000, kSyn | kAck)));
+    };
+    accept("192.168.1.9", 22);
+    accept("8.8.8.8", 443);
+    EXPECT_EQ(alert(), "0 alerts");
+    accept("8.8.8.8", 22);
+    accept("9.9.9.9", 22);
+    EXPECT_EQ(alert(), "SSH on 10.0.0.5 accepts connections from the Internet");
+}
+
+TEST_F(DetectorTest, FlagsWrongClocks) {
+    const auto answer = [&](std::uint8_t flags, std::uint8_t stratum, std::time_t time) {
+        see(ipv4(IPPROTO_UDP, "10.0.0.123", "10.0.0.5", udp(123, 123, ntp(flags, stratum, time))));
+    };
+    answer(0x24, 2, kNow + 3);
+    answer(0x23, 0, 0);  // a request from a client
+    EXPECT_EQ(alert(), "0 alerts");
+    answer(0x24, 2, kNow + 3600);
+    EXPECT_EQ(alert(), "time server 10.0.0.123 and this computer differ by more than 10 s");
+    answer(0xe4, 16, kNow);
+    EXPECT_EQ(detector.alerts.back().text, "time server 10.0.0.123 says its own clock is not set");
+}
+
+TEST_F(DetectorTest, TellsFailoverFromTwoMasters) {
+    see(arpReply(1, "10.0.0.100"));
+    for (int i = 0; i < 5; ++i) see(vrrp("10.0.0.2", 5, "10.0.0.100"));
+    for (int i = 0; i < 5; ++i) see(vrrp("10.0.0.3", 5, "10.0.0.100"));
+    EXPECT_EQ(alert(), "0 alerts");
+    see(arpReply(2, "10.0.0.100"));
+    EXPECT_EQ(alert(), "shared address 10.0.0.100 moved to 02:00:00:00:00:02, a backup router took over");
+
+    for (const auto* router : {"10.0.0.2", "10.0.0.3", "10.0.0.2"}) see(vrrp(router, 5, "10.0.0.100"));
+    EXPECT_EQ(detector.alerts.back().text, "10.0.0.2 and 10.0.0.3 both act as master of virtual router 5");
+}

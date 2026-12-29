@@ -2,6 +2,7 @@
 
 #include <arpa/inet.h>
 
+#include <ctime>
 #include <initializer_list>
 #include <string>
 #include <vector>
@@ -85,6 +86,15 @@ inline Frame dhcp(std::uint8_t type, std::uint8_t lastMacByte, const std::string
     const bool fromServer = !server.empty();
     return ipv4(IPPROTO_UDP, fromServer ? server : "0.0.0.0", "255.255.255.255",
                 udp(fromServer ? 67 : 68, fromServer ? 68 : 67, out + Frame{255}));
+}
+
+inline Frame ntp(std::uint8_t flags, std::uint8_t stratum, std::time_t time) {
+    const auto seconds = std::uint32_t(time + 2'208'988'800);
+    return Frame{flags, stratum} + Frame(38, 0) + u16(seconds >> 16) + u16(seconds & 0xffff) + Frame(4, 0);
+}
+
+inline Frame vrrp(const std::string& router, std::uint8_t id, const std::string& virtualIp) {
+    return ipv4(112, router, "224.0.0.18", Frame{0x21, id, 100, 1, 0, 1, 0, 0} + ip(AF_INET, virtualIp));
 }
 
 inline Frame arpReply(std::uint8_t lastMacByte, const std::string& senderIp) {

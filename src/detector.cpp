@@ -1,7 +1,9 @@
 #include "detector.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <format>
+#include <map>
 
 #include "bounded.h"
 #include "login.h"
@@ -10,6 +12,7 @@ void Detector::inspect(const Packet& p, std::time_t when) {
     checkFrame(p, when);
     checkCredentials(p, when);
     checkScans(p, when);
+    checkExposure(p, when);
     std::visit([&](const auto& message) { on(message, p, when); }, p.message);
 }
 
@@ -39,10 +42,23 @@ void Detector::checkFrame(const Packet& p, std::time_t when) {
         alert("vlan-hopping", std::format("{} sent a frame with two VLAN tags, outer VLAN {}", p.srcMac, *p.vlan), when);
 }
 
+void Detector::checkExposure(const Packet& p, std::time_t when) {
+    static const std::map<std::uint16_t, std::string> kInternalOnly = {
+        {22, "SSH"},     {23, "Telnet"},      {389, "LDAP"},   {445, "SMB"},          {3306, "MySQL"},
+        {3389, "RDP"},   {5432, "PostgreSQL"}, {5900, "VNC"},  {6379, "Redis"},       {27017, "MongoDB"},
+    };
+    if (!p.acceptsConnection || isInternetAddress(p.src) || !isInternetAddress(p.dst)) return;
+    if (const auto service = kInternalOnly.find(p.srcPort); service != kInternalOnly.end())
+        alert("exposed-service", std::format("{} on {} accepts connections from the Internet", service->second, p.src), when);
+}
+
 void Detector::on(const Arp& arp, const Packet& p, std::time_t when) {
     if (p.src == "0.0.0.0" || !hasRoom(macByIp_, p.src)) return;
     auto& mac = macByIp_[p.src];
-    if (!mac.empty() && mac != arp.mac)
+    const bool changed = !mac.empty() && mac != arp.mac;
+    if (changed && routerByVirtualIp_.contains(p.src))
+        alert("failover", std::format("shared address {} moved to {}, a backup router took over", p.src, arp.mac), when);
+    else if (changed)
         alert("arp-change", std::format("{} moved from {} to {}", p.src, mac, arp.mac), when);
     mac = arp.mac;
 }
@@ -82,6 +98,29 @@ void Detector::on(const Tls& tls, const Packet& p, std::time_t when) {
     if (tls.version == 0 || tls.version >= 0x0303) return;
     const auto* name = tls.version == 0x0302 ? "TLS 1.1" : tls.version == 0x0301 ? "TLS 1.0" : "SSL 3.0";
     alert("weak-tls", std::format("{} still accepts {}, which is no longer secure", p.src, name), when);
+}
+
+void Detector::on(const Ntp& ntp, const Packet& p, std::time_t when) {
+    constexpr std::time_t kMaxDifference = 10;
+    if (!ntp.synchronized)
+        alert("wrong-clock", std::format("time server {} says its own clock is not set", p.src), when);
+    else if (std::abs(ntp.time - when) > kMaxDifference)
+        alert("wrong-clock", std::format("time server {} and this computer differ by more than {} s", p.src, kMaxDifference), when);
+}
+
+void Detector::on(const Vrrp& vrrp, const Packet& p, std::time_t when) {
+    const auto router = std::format("{}/{}", p.vlan.value_or(0), vrrp.routerId);
+    if (!hasRoom(masterByRouter_, router)) return;
+    for (const auto& ip : vrrp.virtualIps)
+        if (hasRoom(routerByVirtualIp_, ip)) routerByVirtualIp_[ip] = router;
+
+    // A normal failover changes the master once. Two masters at once keep replacing each other.
+    auto& master = masterByRouter_[router];
+    const bool changed = !master.empty() && master != p.src;
+    if (changed && masterChanges_.add(router, std::to_string(++events_), when))
+        alert("two-masters", std::format("{} and {} both act as master of virtual router {}", std::min(master, p.src),
+                                         std::max(master, p.src), vrrp.routerId), when);
+    master = p.src;
 }
 
 void Detector::alert(std::string kind, std::string text, std::time_t when) {

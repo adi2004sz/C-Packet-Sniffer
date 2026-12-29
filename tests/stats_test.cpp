@@ -84,7 +84,8 @@ TEST_F(StatsTest, FindsLoginsInAnySpellingAndPort) {
     stats = {};
     send(143, "a1 LOGIN user secret\r\n");
     send(110, "USER me\r\nPASS secret\r\n");
-    EXPECT_EQ(stats.detector.alerts.size(), 2);
+    send(587, "AUTH PLAIN AG1lAHNlY3JldA==\r\n");
+    EXPECT_EQ(stats.detector.alerts.size(), 3);
 }
 
 TEST_F(StatsTest, AlertFloodDoesNotHideOtherKinds) {

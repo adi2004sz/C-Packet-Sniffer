@@ -8,9 +8,11 @@ namespace {
 
 std::string serviceName(const Packet& p) {
     static const std::map<std::uint16_t, std::string> names = {
-        {21, "FTP"},     {22, "SSH"},   {23, "Telnet"}, {25, "SMTP"},    {53, "DNS"},  {67, "DHCP"},
-        {80, "HTTP"},    {110, "POP3"}, {123, "NTP"},   {143, "IMAP"},   {389, "LDAP"}, {443, "HTTPS"},
-        {445, "SMB"},    {993, "IMAPS"}, {3306, "MySQL"}, {3389, "RDP"}, {5432, "PostgreSQL"}, {8080, "HTTP"},
+        {21, "FTP"},      {22, "SSH"},         {23, "Telnet"},      {25, "SMTP"},      {53, "DNS"},     {67, "DHCP"},
+        {80, "HTTP"},     {110, "POP3"},       {123, "NTP"},        {143, "IMAP"},     {161, "SNMP"},   {389, "LDAP"},
+        {443, "HTTPS"},   {445, "SMB"},        {465, "SMTPS"},      {500, "IPsec"},    {587, "SMTP"},   {993, "IMAPS"},
+        {1194, "OpenVPN"}, {3306, "MySQL"},    {3389, "RDP"},       {4500, "IPsec"},   {5353, "mDNS"},  {5432, "PostgreSQL"},
+        {6379, "Redis"},  {8080, "HTTP"},      {51820, "WireGuard"},
     };
     for (auto port : {p.dstPort, p.srcPort})
         if (auto it = names.find(port); it != names.end()) return it->second;
@@ -20,6 +22,13 @@ std::string serviceName(const Packet& p) {
         case Protocol::Udp: return "Other UDP";
         case Protocol::Icmp: return "ICMP";
         case Protocol::Arp: return "ARP";
+        default: break;
+    }
+    switch (p.ipProtocol) {
+        case 2: return "IGMP";
+        case 47: return "GRE";
+        case 50: return "IPsec";
+        case 112: return "VRRP";
         default: return "Other";
     }
 }
@@ -51,6 +60,7 @@ void Stats::add(const std::optional<Packet>& packet, std::size_t size, std::time
     if (!packet->src.empty()) {
         slot(hosts, packet->src).sent += size;
         slot(hosts, packet->dst).received += size;
+        if (isInternetAddress(packet->src) || isInternetAddress(packet->dst)) internetBytes += size;
     }
 
     if (packet->vlan) vlans[std::to_string(*packet->vlan)] += size;

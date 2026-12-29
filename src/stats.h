@@ -43,7 +43,7 @@ public:
     void tick(std::time_t now);
     std::time_t duration() const { return bytesPerSecond.empty() ? 0 : last_ - first_ + 1; }
 
-    std::uint64_t packets = 0, bytes = 0, malformed = 0;
+    std::uint64_t packets = 0, bytes = 0, internetBytes = 0, malformed = 0;
     Counts services, domains, sites, vlans;
     std::unordered_map<std::string, Host> hosts;
     std::unordered_map<std::string, Device> devices;  // by IP address

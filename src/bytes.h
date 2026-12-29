@@ -56,3 +56,6 @@ std::string_view takeLine(std::string_view& text);
 
 std::string macText(Bytes mac);
 std::string ipText(Bytes address);  // 4 bytes for IPv4, 16 for IPv6
+
+// False for private, loopback, link-local, multicast and other addresses that never cross the Internet.
+bool isInternetAddress(const std::string& ip);

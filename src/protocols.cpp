@@ -103,6 +103,23 @@ Message parseDhcp(Bytes data) {
     return in.ok() && out.type != 0 ? Message(out) : Message();
 }
 
+// Only answers from servers are of interest.
+Message parseNtp(Bytes data) {
+    constexpr std::uint32_t kSecondsFrom1900To1970 = 2'208'988'800;
+    constexpr int kServerMode = 4, kClockNotSet = 3, kMaxStratum = 15;
+    Reader in(data);
+    const auto flags = in.u8();
+    const auto stratum = in.u8();
+    in.skip(10);
+    const auto reference = asText(in.bytes(4));
+    in.skip(24);
+    const auto seconds = in.u32();
+    const bool refusal = stratum == 0 && (reference == "RATE" || reference == "DENY" || reference == "RSTR");
+    if (!in.ok() || (flags & 7) != kServerMode || refusal) return {};
+    return Ntp{.time = std::time_t(seconds - kSecondsFrom1900To1970),
+               .synchronized = flags >> 6 != kClockNotSet && stratum >= 1 && stratum <= kMaxStratum};
+}
+
 }  // namespace
 
 Message parseIcmp(Bytes data, bool v6) {
@@ -115,11 +132,23 @@ Message parseIcmp(Bytes data, bool v6) {
     return IcmpRedirect{ipText(gateway)};
 }
 
+Message parseVrrp(Bytes data) {
+    constexpr int kAdvertisement = 1;
+    Reader in(data);
+    const auto type = in.u8() & 0x0f;
+    Vrrp out{.routerId = in.u8(), .priority = in.u8()};
+    const int count = in.u8();
+    in.skip(4);
+    for (int i = 0; i < count; ++i) out.virtualIps.push_back(ipText(in.bytes(4)));
+    return in.ok() && type == kAdvertisement ? Message(out) : Message();
+}
+
 Message parseMessage(Protocol transport, std::uint16_t srcPort, std::uint16_t dstPort, Bytes payload) {
     const auto uses = [&](std::uint16_t port) { return srcPort == port || dstPort == port; };
     if (transport == Protocol::Udp) {
         if (uses(53)) return parseDns(payload);
         if (uses(67)) return parseDhcp(payload);
+        if (srcPort == 123) return parseNtp(payload);
         return {};
     }
     if (payload.empty()) return {};

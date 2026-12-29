@@ -8,6 +8,7 @@
 namespace {
 
 constexpr std::uint16_t kIpv4 = 0x0800, kArp = 0x0806, kIpv6 = 0x86dd, kVlan = 0x8100, kQinQ = 0x88a8;
+constexpr std::uint8_t kVrrp = 112;
 
 std::uint16_t u16(Bytes b, std::size_t at) { return b[at] << 8 | b[at + 1]; }
 
@@ -23,6 +24,7 @@ Protocol toProtocol(std::uint8_t number) {
 
 bool parseTransport(Packet& p, Bytes b) {
     if (p.protocol == Protocol::Icmp) p.message = parseIcmp(b, p.ipProtocol == IPPROTO_ICMPV6);
+    if (p.ipProtocol == kVrrp && p.src.find(':') == p.src.npos) p.message = parseVrrp(b);
     if (p.protocol != Protocol::Tcp && p.protocol != Protocol::Udp) return true;
 
     if (b.size() < 4) return false;
