@@ -101,8 +101,8 @@ Lines hosts(const Stats& stats, std::size_t rows, int width) {
 }
 
 Lines alerts(const Stats& stats, std::size_t rows) {
-    if (stats.alerts.empty()) return {paint(kGreen, "✓ nothing suspicious so far")};
-    auto recent = stats.alerts;
+    if (stats.detector.alerts.empty()) return {paint(kGreen, "✓ nothing suspicious so far")};
+    auto recent = stats.detector.alerts;
     std::ranges::stable_sort(recent, std::greater{}, &Alert::when);
 
     // The latest alert of each kind comes first, so a flood of one kind cannot hide the others.
@@ -135,7 +135,7 @@ std::string dashboard(const Stats& stats, const View& view) {
     };
     const auto header = std::format(
         "{}  {}  {:02}:{:02}:{:02}  {} packets  {}  {}{}{}", paint(kBold, "SNIFFER"),
-        paint(stats.alerts.empty() ? kGreen : kRed, std::format("{} alerts", stats.alerts.size())), seconds / 3600,
+        paint(stats.detector.alerts.empty() ? kGreen : kRed, std::format("{} alerts", stats.detector.alerts.size())), seconds / 3600,
         seconds / 60 % 60, seconds % 60, stats.packets, human(stats.bytes), warning(view.dropped, "dropped"),
         warning(stats.malformed, "malformed"), paint(kCyan, view.source));
 

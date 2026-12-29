@@ -27,6 +27,12 @@ inline Frame ip(int family, const std::string& address) {
 
 inline Frame ethernet(std::uint16_t type, const Frame& body) { return Frame(12, 0xaa) + u16(type) + body; }
 
+inline Frame withVlan(Frame frame, std::uint16_t type, std::uint16_t id) {
+    const Frame tag = u16(type) + u16(id);
+    frame.insert(frame.begin() + 12, tag.begin(), tag.end());
+    return frame;
+}
+
 inline Frame ipv4(std::uint8_t protocol, const std::string& src, const std::string& dst, const Frame& body) {
     return ethernet(0x0800, Frame{0x45, 0} + u16(20 + body.size()) + Frame{0, 0, 0, 0, 64, protocol, 0, 0} +
                                 ip(AF_INET, src) + ip(AF_INET, dst) + body);

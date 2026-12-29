@@ -13,7 +13,7 @@ int columns(const std::string& line) {
 Stats sampleStats() {
     Stats stats;
     stats.add(Packet{.protocol = Protocol::Tcp, .src = "10.0.0.1", .dst = "2001:db8:aaaa:bbbb:cccc:dddd:eeee:ffff", .dstPort = 443}, 1500, 1'700'000'000);
-    stats.add(Packet{.protocol = Protocol::Udp, .src = "10.0.0.1", .dst = "10.0.0.53", .dstPort = 53, .dnsQuery = std::string(200, 'a')}, 80, 1'700'000'001);
+    stats.add(Packet{.protocol = Protocol::Udp, .src = "10.0.0.1", .dst = "10.0.0.53", .dstPort = 53, .message = Dns{std::string(200, 'a')}}, 80, 1'700'000'001);
     return stats;
 }
 
@@ -41,8 +41,8 @@ TEST(Dashboard, ShowsEverythingOnAStandardTerminal) {
 
 TEST(Dashboard, ShowsEveryKindOfAlertDuringAFlood) {
     Stats stats;
-    stats.alerts.push_back({1, "arp-change", "gateway moved"});
-    for (int i = 0; i < 50; ++i) stats.alerts.push_back({100 + i, "cleartext-login", "login " + std::to_string(i)});
+    stats.detector.alerts.push_back({1, "arp-change", "gateway moved"});
+    for (int i = 0; i < 50; ++i) stats.detector.alerts.push_back({100 + i, "cleartext-login", "login " + std::to_string(i)});
     EXPECT_NE(dashboard(stats, {.width = 80, .height = 24}).find("gateway moved"), std::string::npos);
 }
 

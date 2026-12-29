@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include "bounded.h"
 #include "frames.h"
 
 using namespace frames;
@@ -56,66 +57,66 @@ TEST_F(StatsTest, FlagsCleartextLogins) {
     send(21, "PASS secret\r\n");
     send(80, "GET / HTTP/1.1\r\nAuthorization: Basic dTpw\r\n");
     send(23, "l");
-    ASSERT_EQ(stats.alerts.size(), 3);
-    EXPECT_EQ(stats.alerts[0].text, "FTP login without encryption: 10.0.0.1 -> 10.0.0.2");
+    ASSERT_EQ(stats.detector.alerts.size(), 3);
+    EXPECT_EQ(stats.detector.alerts[0].text, "FTP login without encryption: 10.0.0.1 -> 10.0.0.2");
 }
 
 TEST_F(StatsTest, IgnoresHarmlessTraffic) {
     send(21, "LIST\r\n");
     send(80, "GET / HTTP/1.1\r\n\r\n");
     send(443, "PASS secret");
-    EXPECT_TRUE(stats.alerts.empty());
+    EXPECT_TRUE(stats.detector.alerts.empty());
 }
 
 TEST_F(StatsTest, WordsThatLookLikeLoginsAreIgnored) {
     send(21, "RETR bypass notes.txt\r\n");
     send(143, "a1 SEARCH TEXT \"my login page\"\r\n");
     send(80, "POST / HTTP/1.1\r\n\r\nAuthorization: Basic dTpw\r\n");
-    EXPECT_TRUE(stats.alerts.empty());
+    EXPECT_TRUE(stats.detector.alerts.empty());
 }
 
 TEST_F(StatsTest, FindsLoginsInAnySpellingAndPort) {
     for (const auto* header : {"Authorization:Basic dTpw", "authorization:  basic dTpw", "Proxy-Authorization: Basic dTpw"}) {
         stats = {};
         send(8000, std::string("GET / HTTP/1.1\r\nHost: a\r\n") + header + "\r\n\r\n");
-        EXPECT_EQ(stats.alerts.size(), 1) << header;
+        EXPECT_EQ(stats.detector.alerts.size(), 1) << header;
     }
     stats = {};
     send(143, "a1 LOGIN user secret\r\n");
     send(110, "USER me\r\nPASS secret\r\n");
-    EXPECT_EQ(stats.alerts.size(), 2);
+    EXPECT_EQ(stats.detector.alerts.size(), 2);
 }
 
 TEST_F(StatsTest, AlertFloodDoesNotHideOtherKinds) {
-    for (std::size_t i = 0; i < Stats::kMaxAlertsPerKind + 50; ++i)
+    for (std::size_t i = 0; i < Detector::kMaxAlertsPerKind + 50; ++i)
         see(ipv4(IPPROTO_TCP, "10.9.0." + std::to_string(i), "10.0.0.2", tcp(5000, 23, kAck, "x")));
     see(arpReply(1, "10.0.0.254"));
     see(arpReply(2, "10.0.0.254"));
-    ASSERT_EQ(stats.alerts.size(), Stats::kMaxAlertsPerKind + 2);
-    EXPECT_EQ(stats.alerts[Stats::kMaxAlertsPerKind].count, 50);
-    EXPECT_EQ(stats.alerts.back().kind, "arp-change");
+    ASSERT_EQ(stats.detector.alerts.size(), Detector::kMaxAlertsPerKind + 2);
+    EXPECT_EQ(stats.detector.alerts[Detector::kMaxAlertsPerKind].count, 50);
+    EXPECT_EQ(stats.detector.alerts.back().kind, "arp-change");
 }
 
 TEST_F(StatsTest, RepeatedAlertsAreCounted) {
     send(23, "a");
     send(23, "b");
-    ASSERT_EQ(stats.alerts.size(), 1);
-    EXPECT_EQ(stats.alerts[0].count, 2);
+    ASSERT_EQ(stats.detector.alerts.size(), 1);
+    EXPECT_EQ(stats.detector.alerts[0].count, 2);
 }
 
 TEST_F(StatsTest, FlagsPortScan) {
     for (std::size_t port = 1; port < BurstDetector::kThreshold; ++port) connect(port);
-    EXPECT_TRUE(stats.alerts.empty());
+    EXPECT_TRUE(stats.detector.alerts.empty());
     connect(BurstDetector::kThreshold);
-    ASSERT_EQ(stats.alerts.size(), 1);
-    EXPECT_EQ(stats.alerts[0].kind, "port-scan");
+    ASSERT_EQ(stats.detector.alerts.size(), 1);
+    EXPECT_EQ(stats.detector.alerts[0].kind, "port-scan");
 }
 
 TEST_F(StatsTest, FlagsPortScanAcrossMinuteBoundary) {
     connect(1, kNow);
     for (std::size_t i = 0; i < BurstDetector::kThreshold; ++i) connect(100 + i, kNow + (i < 10 ? 59 : 61));
-    ASSERT_EQ(stats.alerts.size(), 1);
-    EXPECT_EQ(stats.alerts[0].kind, "port-scan");
+    ASSERT_EQ(stats.detector.alerts.size(), 1);
+    EXPECT_EQ(stats.detector.alerts[0].kind, "port-scan");
 }
 
 TEST_F(StatsTest, FlagsHostSweepButNotBrowsing) {
@@ -124,29 +125,29 @@ TEST_F(StatsTest, FlagsHostSweepButNotBrowsing) {
             see(ipv4(IPPROTO_TCP, "10.0.0.1", "10.0.1." + std::to_string(i), tcp(5000, port, kSyn)));
     };
     visitManyHosts(443);
-    EXPECT_TRUE(stats.alerts.empty());
+    EXPECT_TRUE(stats.detector.alerts.empty());
     visitManyHosts(445);
-    ASSERT_EQ(stats.alerts.size(), 1);
-    EXPECT_EQ(stats.alerts[0].text, "10.0.0.1 tried port 445 on 20+ hosts");
+    ASSERT_EQ(stats.detector.alerts.size(), 1);
+    EXPECT_EQ(stats.detector.alerts[0].text, "10.0.0.1 tried port 445 on 20+ hosts");
 }
 
 TEST_F(StatsTest, SlowConnectionsAreNotAScan) {
     for (std::size_t i = 1; i <= 2 * BurstDetector::kThreshold; ++i) connect(i, kNow + i * 10);
-    EXPECT_TRUE(stats.alerts.empty());
+    EXPECT_TRUE(stats.detector.alerts.empty());
 }
 
 TEST_F(StatsTest, FlagsChangedArpOwner) {
     see(arpReply(1, "10.0.0.254"));
     see(arpReply(1, "10.0.0.254"));
-    EXPECT_TRUE(stats.alerts.empty());
+    EXPECT_TRUE(stats.detector.alerts.empty());
     see(arpReply(2, "10.0.0.254"));
-    ASSERT_EQ(stats.alerts.size(), 1);
-    EXPECT_EQ(stats.alerts[0].text, "10.0.0.254 moved from 02:00:00:00:00:01 to 02:00:00:00:00:02");
+    ASSERT_EQ(stats.detector.alerts.size(), 1);
+    EXPECT_EQ(stats.detector.alerts[0].text, "10.0.0.254 moved from 02:00:00:00:00:01 to 02:00:00:00:00:02");
 }
 
 TEST_F(StatsTest, MemoryStaysBounded) {
-    for (std::size_t i = 0; i < Stats::kMaxTracked + 500; ++i)
+    for (std::size_t i = 0; i < kMaxTracked + 500; ++i)
         see(ipv4(IPPROTO_UDP, "10.1." + std::to_string(i / 250) + "." + std::to_string(i % 250), "10.0.0.2", udp(1, 2, {})));
-    EXPECT_LE(stats.hosts.size(), Stats::kMaxTracked + 1);
+    EXPECT_LE(stats.hosts.size(), kMaxTracked + 1);
     EXPECT_GT(stats.hosts["(other)"].sent, 0);
 }

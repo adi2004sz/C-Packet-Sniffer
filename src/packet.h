@@ -2,21 +2,23 @@
 
 #include <cstdint>
 #include <optional>
-#include <span>
 #include <string>
 
-using Bytes = std::span<const std::uint8_t>;
-
-enum class Protocol { Tcp, Udp, Icmp, Arp, Other };
+#include "bytes.h"
+#include "protocols.h"
 
 struct Packet {
     Protocol protocol = Protocol::Other;
+    std::uint8_t ipProtocol = 0;
     std::string src, dst;
     std::uint16_t srcPort = 0, dstPort = 0;
-    bool opensConnection = false;
-    std::string arpMac;
-    std::string dnsQuery;
+    bool opensConnection = false, acceptsConnection = false;
     Bytes payload;  // points into the captured frame
+    Message message;
+
+    std::string srcMac;
+    std::optional<std::uint16_t> vlan;
+    bool doubleTagged = false;
 };
 
 // Returns nullopt when a header is truncated or malformed. With cutByCapture, the frame was

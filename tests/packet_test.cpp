@@ -28,7 +28,7 @@ TEST(Parse, ReadsDnsQueryOverIpv6) {
     const auto p = parse(frame);
     ASSERT_TRUE(p);
     EXPECT_EQ(p->src, "fd00::1");
-    EXPECT_EQ(p->dnsQuery, "www.example.com");
+    EXPECT_EQ(std::get<Dns>(p->message).name, "www.example.com");
 }
 
 TEST(Parse, SkipsIpv6ExtensionHeaders) {
@@ -40,12 +40,12 @@ TEST(Parse, SkipsIpv6ExtensionHeaders) {
 }
 
 TEST(Parse, UnwrapsVlanTag) {
-    auto frame = ipv4(IPPROTO_UDP, "10.0.0.1", "10.0.0.2", udp(1, 123, {}));
-    const Frame tag = {0x81, 0x00, 0x00, 0x07};
-    frame.insert(frame.begin() + 12, tag.begin(), tag.end());
+    const auto frame = withVlan(ipv4(IPPROTO_UDP, "10.0.0.1", "10.0.0.2", udp(1, 123, {})), 0x8100, 7);
     const auto p = parse(frame);
     ASSERT_TRUE(p);
     EXPECT_EQ(p->dstPort, 123);
+    EXPECT_EQ(p->vlan, 7);
+    EXPECT_FALSE(p->doubleTagged);
 }
 
 TEST(Parse, IgnoresEthernetPadding) {
@@ -63,7 +63,7 @@ TEST(Parse, LaterFragmentsHaveNoPorts) {
 
 TEST(Parse, ReplacesUnprintableDnsCharacters) {
     const auto frame = ipv4(IPPROTO_UDP, "10.0.0.1", "10.0.0.2", udp(1, 53, dnsQuery({"\033[2Jevil", "com"})));
-    EXPECT_EQ(parse(frame)->dnsQuery, "?[2jevil.com");
+    EXPECT_EQ(std::get<Dns>(parse(frame)->message).name, "?[2jevil.com");
 }
 
 TEST(Parse, RejectsEveryTruncatedPrefix) {

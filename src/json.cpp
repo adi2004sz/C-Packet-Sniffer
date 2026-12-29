@@ -42,7 +42,7 @@ std::string json(const Stats& stats, const View& view) {
            field("hosts", list(topHosts(stats, kTop), [](const auto& h) {
                      return std::format(R"({{"address": {}, "sent": {}, "received": {}}})", quote(h.first), h.second.sent, h.second.received);
                  })) + ",\n" +
-           field("alerts", list(stats.alerts, [](const Alert& a) {
+           field("alerts", list(stats.detector.alerts, [](const Alert& a) {
                      return std::format(R"({{"time": {}, "kind": {}, "text": {}, "count": {}}})", a.when, quote(a.kind), quote(a.text), a.count);
                  })) + "\n}\n";
 }

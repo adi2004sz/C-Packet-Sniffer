@@ -139,7 +139,7 @@ int run(Options options) {
 
     view.dropped = capture.dropped();
     std::cout << (options.json ? json(stats, view) : dashboard(stats, view));
-    return exitCode ? exitCode : stats.alerts.empty() ? 0 : 2;
+    return exitCode ? exitCode : stats.detector.alerts.empty() ? 0 : 2;
 }
 
 }  // namespace
