@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/adi2004sz/C-Packet-Sniffer/actions/workflows/ci.yml/badge.svg)](https://github.com/adi2004sz/C-Packet-Sniffer/actions/workflows/ci.yml)
 
-A small terminal tool that shows what is happening on a network and points out things a team should fix: logins sent without encryption, port scans and ARP changes. Written in C++20 on top of `libpcap`.
+A small terminal tool that shows what is happening on a network and points out things a team should fix: logins sent without encryption, network scans and ARP changes. Written in C++20 on top of `libpcap`.
 
 ![Dashboard](docs/dashboard.png)
 
@@ -38,8 +38,9 @@ The exit code makes it easy to use from cron or CI: `0` clean, `1` error, `2` al
 
 | Alert | Raised when |
 |---|---|
-| `cleartext-login` | A password is sent over FTP, POP3, IMAP or HTTP Basic, or Telnet is used |
+| `cleartext-login` | A password is sent over FTP, POP3, IMAP or HTTP Basic (any port), or Telnet is used |
 | `port-scan` | One host tries 20 or more ports on another within a minute |
+| `host-sweep` | One host tries the same port on 20 or more hosts within a minute (web ports 80 and 443 are skipped) |
 | `arp-change` | An IP address moves to a different MAC address, as in ARP spoofing |
 
 Passwords are never shown or included in reports. Files saved with `-w` contain the raw packets, so treat them as sensitive.
